@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { createHmac } from 'node:crypto';
 import { encodeIntentCalldata } from '../packages/chain/src/transaction-intent-worker';
 import { prepareFeeGovernance } from '../packages/chain/src/fee-governance';
-import { canonicalDisputeDigest, disputeResolutionDigest, disputeResolutionState } from '../packages/db/src/repositories';
+import { canonicalDisputeDigest, disputeResolutionDigest, disputeResolutionState, disputeSettlementState } from '../packages/db/src/repositories';
 import { requireDistributedStepUp } from '../packages/operations/src/operations';
 
 function totp(secret: string, now: number) {
@@ -44,11 +44,17 @@ describe('corrective security controls', () => {
     expect(disputeResolutionState({ releaseToBuyer: true })).toBe('REFUNDED');
   });
 
+  it('only creates dispute settlement intents from finalized DISPUTED orders', () => {
+    expect(disputeSettlementState('DISPUTED', true)).toBe('RELEASE_PENDING');
+    expect(disputeSettlementState('DISPUTED', false)).toBe('REFUND_PENDING');
+    expect(() => disputeSettlementState('PAYMENT_MARKED', true)).toThrow('DISPUTE_REQUIRES_FINALIZED_DISPUTED_STATE');
+  });
+
   it('matches the Solidity DisputeResolution EIP-712 digest', async () => {
     const { Wallet, recoverAddress } = await import('ethers');
     const wallet = new Wallet(`0x${'11'.repeat(32)}`);
     const input = { orderId: `0x${'22'.repeat(32)}`, releaseToBuyer: true, caseId: `0x${'33'.repeat(32)}`, evidenceCommitment: `0x${'44'.repeat(32)}`, nonce: 7 };
-    const domain = { name: 'TrustRail', version: '1', chainId: 11155111, verifyingContract: `0x${'55'.repeat(20)}`, salt: `0x${'00'.repeat(32)}` };
+    const domain = { name: 'TrustRail', version: '1', chainId: 11155111, verifyingContract: `0x${'55'.repeat(20)}` };
     const types = { DisputeResolution: [{ name: 'orderId', type: 'bytes32' }, { name: 'releaseToBuyer', type: 'bool' }, { name: 'caseId', type: 'bytes32' }, { name: 'evidenceCommitment', type: 'bytes32' }, { name: 'nonce', type: 'uint256' }] };
     const signature = await wallet.signTypedData(domain, types, input);
     const digest = disputeResolutionDigest(input, 11155111, domain.verifyingContract);
@@ -66,6 +72,14 @@ describe('corrective security controls', () => {
     expect(prepared.delaySeconds).toBe(172800);
     expect(prepared.broadcast).toBe('DISABLED');
     expect(() => prepareFeeGovernance(201, { CHAIN_ID: 11155111, SEPOLIA_PROXY: `0x${'22'.repeat(20)}`, SEPOLIA_TIMELOCK: `0x${'33'.repeat(20)}`, EXPECTED_TIMELOCK_DELAY_SECONDS: 172800, EXPECTED_MAX_FEE_BPS: 200 })).toThrow('FEE_RATE_OUT_OF_BOUNDS');
+  });
+
+  it('binds repeated fee rates to distinct proposal salts and operation IDs', () => {
+    const env = { CHAIN_ID: 11155111, SEPOLIA_PROXY: `0x${'22'.repeat(20)}`, SEPOLIA_TIMELOCK: `0x${'33'.repeat(20)}`, EXPECTED_TIMELOCK_DELAY_SECONDS: 172800, EXPECTED_MAX_FEE_BPS: 200 };
+    const first = prepareFeeGovernance(20, env, '00000000-0000-4000-8000-000000000001');
+    const second = prepareFeeGovernance(20, env, '00000000-0000-4000-8000-000000000002');
+    expect(first.salt).not.toBe(second.salt);
+    expect(first.operationId).not.toBe(second.operationId);
   });
 
   it('enforces distributed MFA attempt and replay keys through the store contract', async () => {

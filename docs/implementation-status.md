@@ -2,6 +2,12 @@
 
 ## Checklist
 
+- [x] Corrective integration pass: Admission and Dispute signatures now use the deployed four-field `TrustRail/1` EIP-712 domain without a salt; admission permits are issued only for server-derived accepted orders and lock quotes are checked against the persisted offer/listing/order.
+- [x] Corrective settlement pass: dispute intents require finalized `DISPUTED` orders for both release and refund; canonical ledger reconciliation maps bytes32 chain order IDs to local UUIDs and derives `Released` asset attribution from the authoritative order.
+- [x] Corrective transaction recovery pass: PostgreSQL snake_case/camelCase tx-hash normalization, persisted signed raw transactions, durable nonce columns/uniqueness coordination, exact SIGNED/SUBMITTED recovery and no re-signing of unknown prior broadcasts are implemented.
+- [x] Corrective fee/KYC pass: fee governance uses proposal-unique salts and exact operation IDs; production KMS/malware HTTP adapters fail closed and are wired into evidence encryption/decryption, while synthetic encryption remains development-only.
+- [x] New regression suite: `tests/integration-fixes.test.ts` plus expanded corrective tests cover domain fields, tx-hash mapping, fail-closed provider configuration, provider responses, dispute state guards and repeated fee-rate salts.
+
 - [x] Foundation: workspace, typed env, Node API, Railway service definitions, structured logging.
 - [x] Data: Drizzle schema for the 22-table baseline, integrity constraints and migration command.
 - [x] Chain baseline: copied ABI/manifest from `trustRail-main (7)`; read-only preflight command; broadcast disabled.

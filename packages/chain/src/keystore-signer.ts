@@ -23,6 +23,11 @@ const EIP712_TYPES = {
     { name: 'nonce', type: 'uint256' }, { name: 'validUntil', type: 'uint256' }
   ]
 };
+/** The deployed TrustRail contracts use OpenZeppelin's four-field EIP-712 domain. */
+export function trustRailEip712Domain(chainId: number, verifyingContract: string) {
+  if (chainId !== SEPOLIA_CHAIN_ID) throw new Error('EIP712_SEPOLIA_ONLY');
+  return { name: 'TrustRail', version: '1', chainId, verifyingContract } as const;
+}
 export type SignerRole = keyof typeof ROLE_CONFIG;
 export type SignerWallet = Wallet | HDNodeWallet;
 export type AdmissionPermit = {
@@ -112,7 +117,12 @@ export async function signAdmissionPermit(permit: AdmissionPermit, source: NodeJ
   const contract = interfaceContract(env.SEPOLIA_PROXY, signer.provider); const role = await contract.ADMISSION_ROLE();
   if (!await contract.hasRole(role, await signer.address())) throw new Error('ADMISSION_ROLE_NOT_GRANTED');
   const rawDomain = await contract.eip712Domain();
-  const domain = { name: rawDomain[1], version: rawDomain[2], chainId: Number(rawDomain[3]), verifyingContract: rawDomain[4], salt: rawDomain[5] };
+  const fields = Number(rawDomain[0]);
+  // ERC-5267 bit 0x10 denotes salt. The deployed EscrowManager reports the
+  // four-field domain (0x0f); never add a salt that the Solidity verifier omits.
+  if ((fields & 0x0f) !== 0x0f || (fields & 0x10) !== 0) throw new Error('EIP712_DOMAIN_MISMATCH');
+  const domain = trustRailEip712Domain(Number(rawDomain[3]), String(rawDomain[4]));
+  if (String(rawDomain[1]) !== domain.name || String(rawDomain[2]) !== domain.version) throw new Error('EIP712_DOMAIN_MISMATCH');
   return signer.wallet.signTypedData(domain, EIP712_TYPES, permit);
 }
 

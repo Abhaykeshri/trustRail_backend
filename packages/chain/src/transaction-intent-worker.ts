@@ -8,6 +8,10 @@ const ACTIONS: Record<string, string> = {
   DISPUTE_RELEASE: 'resolveDispute', DISPUTE_REFUND: 'resolveDispute'
 };
 const ALLOWED_INTENT_FUNCTIONS = new Set(['deposit', 'withdraw', 'lockOrder', 'markPaymentSent', 'cancelUnpaid', 'expireOrder', 'raiseDispute', 'releaseOrder', 'resolveDispute']);
+export function normalizedTxHashes(intent: { txHashes?: unknown; tx_hashes?: unknown }) {
+  const value = Array.isArray(intent.txHashes) ? intent.txHashes : intent.tx_hashes;
+  return Array.isArray(value) ? value.filter((hash): hash is string => typeof hash === 'string') : [];
+}
 
 export function encodeIntentCalldata(action: string, payload: Record<string, unknown>) {
   const functionName = String(payload.functionName ?? ACTIONS[action] ?? '');
@@ -23,7 +27,11 @@ export async function processTransactionIntents(db: any, approval: string, sourc
   for (const intent of claimed as any[]) {
     if (signal?.aborted) break;
     try {
-      const previousHash = Array.isArray(intent.txHashes) ? intent.txHashes.at(-1) : null;
+      // pg returns raw SQL column names from execute(); Drizzle rows may use
+      // camelCase. Accept both, but never treat a missing history as safe to
+      // re-sign when a durable signed payload exists.
+      const hashes = normalizedTxHashes(intent);
+      const previousHash = hashes.at(-1);
       if (typeof previousHash === 'string') {
         const recovered = await inspectRelayerTransaction(previousHash, source);
         if (recovered.status === 'CONFIRMED') {
@@ -36,11 +44,28 @@ export async function processTransactionIntents(db: any, approval: string, sourc
           await repository.markRecoveredSubmitted(intent.id, Number(intent.fence));
           continue;
         }
+        if (recovered.status === 'UNKNOWN' && typeof intent.signedTransaction === 'string') {
+          const result = await broadcastSignedRelayerTransaction(intent.signedTransaction, approval, source);
+          const submitted = await repository.markSubmitted(intent.id, Number(intent.fence), result.hash);
+          if (!submitted) throw new Error('TX_INTENT_FENCE_LOST');
+          await repository.markConfirmed(intent.id, Number(intent.fence));
+          processed++;
+          continue;
+        }
+      }
+      if (typeof intent.signed_transaction === 'string' && intent.status !== 'PENDING') {
+        const result = await broadcastSignedRelayerTransaction(intent.signed_transaction, approval, source);
+        const submitted = await repository.markSubmitted(intent.id, Number(intent.fence), result.hash);
+        if (!submitted) throw new Error('TX_INTENT_FENCE_LOST');
+        await repository.markConfirmed(intent.id, Number(intent.fence));
+        processed++;
+        continue;
       }
       const encoded = encodeIntentCalldata(String(intent.action), intent.payload as Record<string, unknown>);
       const prepared = await prepareAuthorizedRelayerTransaction(encoded.functionName, encoded.args, `intent:${intent.id}:${intent.fence}`, source);
+      if (!await repository.reserveNonce(intent.id, Number(intent.fence), prepared.nonce)) throw new Error('TX_INTENT_NONCE_ALREADY_RESERVED');
       const signed = await signAuthorizedRelayerTransaction(prepared, approval, source);
-      const signedRecord = await repository.markSigned(intent.id, Number(intent.fence), signed.hash);
+      const signedRecord = await repository.markSigned(intent.id, Number(intent.fence), signed.hash, signed.rawTransaction, prepared.nonce);
       if (!signedRecord) throw new Error('TX_INTENT_FENCE_LOST');
       const result = await broadcastSignedRelayerTransaction(signed.rawTransaction, approval, source);
       const submitted = await repository.markSubmitted(intent.id, Number(intent.fence), result.hash);

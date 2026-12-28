@@ -324,7 +324,7 @@
     },
     "/v1/kyc/evidence": {
       "post": {
-        "description": "Upload synthetic development-only encrypted evidence; production requires KMS/scanning.",
+        "description": "Upload encrypted KYC evidence; development uses synthetic AES-GCM and production uses configured KMS plus malware scanning.",
         "parameters": [
           {
             "in": "header",
@@ -372,7 +372,7 @@
         },
         "responses": {
           "200": {
-            "description": "Upload synthetic development-only encrypted evidence; production requires KMS/scanning.",
+            "description": "Upload encrypted KYC evidence; development uses synthetic AES-GCM and production uses configured KMS plus malware scanning.",
             "content": {
               "application/json": {
                 "schema": {
@@ -382,7 +382,7 @@
             }
           },
           "201": {
-            "description": "Upload synthetic development-only encrypted evidence; production requires KMS/scanning.",
+            "description": "Upload encrypted KYC evidence; development uses synthetic AES-GCM and production uses configured KMS plus malware scanning.",
             "content": {
               "application/json": {
                 "schema": {
@@ -392,7 +392,7 @@
             }
           },
           "202": {
-            "description": "Upload synthetic development-only encrypted evidence; production requires KMS/scanning.",
+            "description": "Upload encrypted KYC evidence; development uses synthetic AES-GCM and production uses configured KMS plus malware scanning.",
             "content": {
               "application/json": {
                 "schema": {
@@ -1866,6 +1866,107 @@
         }
       }
     },
+    "/v1/admission/permits": {
+      "post": {
+        "description": "Issue an exact contract-compatible AdmissionPermit for an accepted pending order. The server derives all fields from PostgreSQL and signs only after on-chain ADMISSION_ROLE verification.",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 8,
+              "maxLength": 128
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "orderId": {
+                    "type": "string",
+                    "format": "uuid"
+                  },
+                  "walletRole": {
+                    "type": "string",
+                    "enum": [
+                      "BUYER",
+                      "SELLER"
+                    ]
+                  }
+                },
+                "required": [
+                  "orderId",
+                  "walletRole"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Issue an exact contract-compatible AdmissionPermit for an accepted pending order. The server derives all fields from PostgreSQL and signs only after on-chain ADMISSION_ROLE verification.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Json"
+                }
+              }
+            }
+          },
+          "201": {
+            "description": "Issue an exact contract-compatible AdmissionPermit for an accepted pending order. The server derives all fields from PostgreSQL and signs only after on-chain ADMISSION_ROLE verification.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Json"
+                }
+              }
+            }
+          },
+          "202": {
+            "description": "Issue an exact contract-compatible AdmissionPermit for an accepted pending order. The server derives all fields from PostgreSQL and signs only after on-chain ADMISSION_ROLE verification.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Json"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "422": {
+            "$ref": "#/components/responses/Validation"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "501": {
+            "$ref": "#/components/responses/NotImplemented"
+          }
+        }
+      }
+    },
     "/v1/notifications": {
       "get": {
         "description": "Authentication: Privy bearer token. Authorization is enforced server-side from the token subject and PostgreSQL user record. Recipient notifications",
@@ -2936,7 +3037,7 @@
     },
     "/v1/cases/{id}/evidence": {
       "post": {
-        "description": "Upload encrypted development-only case evidence after participant authorization.",
+        "description": "Upload encrypted case evidence after participant authorization; production requires KMS and malware scanning.",
         "parameters": [
           {
             "in": "header",
@@ -2983,7 +3084,7 @@
         },
         "responses": {
           "200": {
-            "description": "Upload encrypted development-only case evidence after participant authorization.",
+            "description": "Upload encrypted case evidence after participant authorization; production requires KMS and malware scanning.",
             "content": {
               "application/json": {
                 "schema": {
@@ -2993,7 +3094,7 @@
             }
           },
           "201": {
-            "description": "Upload encrypted development-only case evidence after participant authorization.",
+            "description": "Upload encrypted case evidence after participant authorization; production requires KMS and malware scanning.",
             "content": {
               "application/json": {
                 "schema": {
@@ -3003,7 +3104,7 @@
             }
           },
           "202": {
-            "description": "Upload encrypted development-only case evidence after participant authorization.",
+            "description": "Upload encrypted case evidence after participant authorization; production requires KMS and malware scanning.",
             "content": {
               "application/json": {
                 "schema": {

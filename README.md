@@ -75,7 +75,7 @@ All endpoints are under `/api/v1` unless noted. The full request/response contra
 | Area | Routes and purpose |
 |---|---|
 | Identity | `GET /me` — authenticated user, role and wallet-safe identity summary. |
-| KYC user | `GET /kyc`, `POST /kyc`, `POST /kyc/submit`, `POST /kyc/evidence`, `GET /kyc/evidence/:id`, `POST /kyc/meeting` — draft, submit, encrypted evidence and meeting scheduling. |
+| KYC user | `GET /kyc`, `POST /kyc`, `POST /kyc/submit`, `POST /kyc/evidence`, `GET /kyc/evidence/:id`, `POST /kyc/meeting`, `POST /admission/permits` — draft, submit, provider-backed encrypted evidence, meeting scheduling and server-derived accepted-order permits. |
 | KYC admin | `GET /admin/kyc/:id/documents`, `GET /admin/kyc/:id/history`, `POST /admin/kyc/:id/missing-documents`, `POST /admin/kyc/:id/meeting`, `POST /admin/kyc/:id/review` — authorized review, missing-document requests and meeting management. |
 | Listings | `GET /listings`, `POST /listings`, `PATCH /listings/:id` — seller inventory and price offers. Listing reads may use a short Redis cache. |
 | Negotiation | `GET/POST /negotiations`, `GET/POST /negotiations/:id/offers`, `POST /negotiations/:id/accept` — participant-only offers and optimistic acceptance. |
@@ -148,7 +148,7 @@ The indexer starts at the verified deployment block, scans only finalized blocks
 - Privy verifies identity; the browser never receives Privy secrets, signer references, RPC credentials or raw private object-store URLs.
 - Buyer, seller, reviewer, support and admin authorization is checked per resource and participant ownership.
 - Pending KYC users may schedule their verification meeting but do not receive trading permission.
-- KYC documents are encrypted with AES-256-GCM in development, stored under quarantine keys and protected by uploader/admin authorization plus integrity hashes. Production requires malware scanning and KMS-backed key material.
+- KYC documents are encrypted with AES-256-GCM in development, stored under quarantine keys and protected by uploader/admin authorization plus integrity hashes. Production uses the fail-closed HTTP KMS envelope and malware scanner adapters (`KMS_PROVIDER`, `KMS_ENDPOINT`, `KMS_AUTH_TOKEN`, `MALWARE_SCANNER_PROVIDER`, `MALWARE_SCANNER_ENDPOINT`, `MALWARE_SCANNER_AUTH_TOKEN`).
 - Admin sensitive actions require server-only `ADMIN_MFA_SECRET`, a current TOTP and replay/attempt controls.
 - Signer modes support encrypted keystores and demo-only Sepolia private-key mode. Admission and Relayer wallets must be separate and cannot be Safe owners, treasury or privileged governance wallets. Private keys must never be committed or exposed to frontend variables.
 - No smart-contract role changes, transaction signatures or broadcasts happen during configuration checks.

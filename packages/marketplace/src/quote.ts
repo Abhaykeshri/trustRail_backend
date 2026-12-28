@@ -1,5 +1,5 @@
 import { hashTypedData, type Address } from 'viem';
-import { fiatMinorUnits } from './economics.js';
+import { fiatMinorUnits } from './economics';
 
 export type Quote = {
   orderId: `0x${string}`; buyer: Address; seller: Address; asset: Address;
