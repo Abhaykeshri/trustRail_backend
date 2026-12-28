@@ -6,8 +6,9 @@ import { escrowAbi } from './index';
 import { readAdmissionChainConfig } from './admission-config';
 
 const SEPOLIA_CHAIN_ID = 11155111;
-const ROLE_CONFIG: Record<'ADMISSION' | 'RELAYER', { reference: 'ADMISSION_SIGNER_REF' | 'RELAYER_SIGNER_REF'; password: 'ADMISSION_SIGNER_PASSWORD' | 'RELAYER_SIGNER_PASSWORD'; privateKey: 'ADMISSION_PRIVATE_KEY' | 'RELAYER_PRIVATE_KEY' }> = {
+const ROLE_CONFIG: Record<'ADMISSION' | 'ADMISSION_ROLE' | 'RELAYER', { reference: 'ADMISSION_SIGNER_REF' | 'ADMISSION_ROLE_SIGNER_REF' | 'RELAYER_SIGNER_REF'; password: 'ADMISSION_SIGNER_PASSWORD' | 'ADMISSION_ROLE_SIGNER_PASSWORD' | 'RELAYER_SIGNER_PASSWORD'; privateKey: 'ADMISSION_PRIVATE_KEY' | 'ADMISSION_ROLE_PRIVATE_KEY' | 'RELAYER_PRIVATE_KEY' }> = {
   ADMISSION: { reference: 'ADMISSION_SIGNER_REF', password: 'ADMISSION_SIGNER_PASSWORD', privateKey: 'ADMISSION_PRIVATE_KEY' },
+  ADMISSION_ROLE: { reference: 'ADMISSION_ROLE_SIGNER_REF', password: 'ADMISSION_ROLE_SIGNER_PASSWORD', privateKey: 'ADMISSION_ROLE_PRIVATE_KEY' },
   RELAYER: { reference: 'RELAYER_SIGNER_REF', password: 'RELAYER_SIGNER_PASSWORD', privateKey: 'RELAYER_PRIVATE_KEY' }
 };
 // These functions are callable by the relayer only where the contract uses
@@ -37,9 +38,9 @@ export type AdmissionPermit = {
   nonce: bigint | string | number; validUntil: bigint | string | number;
 };
 export type SignerVerification = {
-  mode: Environment['SIGNER_MODE']; chainId: number; admissionAddress: string; relayerAddress: string;
+  mode: Environment['SIGNER_MODE']; chainId: number; admissionAddress: string; admissionRoleAddress: string; relayerAddress: string;
   admissionRoleGranted: boolean; disputeRoleGranted: boolean; rejectedPrivilegedAddresses: boolean; relayerBalanceWei: string; broadcast: 'DISABLED';
-  storedAdmissionSigner: string; admissionSignerMatchesRoleWallet: boolean; admissionPolicyVersion: string;
+  storedAdmissionSigner: string; admissionSignerMatchesPermitWallet: boolean; admissionPolicyVersion: string;
 };
 export type PreparedRelayerTransaction = {
   to: string; data: string; value: string; nonce: number; gasLimit: string; maxFeePerGas: string; maxPriorityFeePerGas: string;
@@ -79,35 +80,36 @@ export class EncryptedKeystoreSigner {
 
 export async function verifyAdmissionSigner(source: NodeJS.ProcessEnv = process.env): Promise<SignerVerification> {
   const env = loadEnvironment(source); assertSepolia(env);
-  const admission = await EncryptedKeystoreSigner.load('ADMISSION', source); const relayer = await EncryptedKeystoreSigner.load('RELAYER', source);
-  const admissionAddress = await admission.address(); const relayerAddress = await relayer.address();
-  if (lower(admissionAddress) === lower(relayerAddress)) throw new Error('ADMISSION_RELAYER_MUST_BE_SEPARATE');
-  const contract = interfaceContract(env.SEPOLIA_PROXY, admission.provider); const admissionRole = await contract.ADMISSION_ROLE();
-  const admissionRoleGranted = Boolean(await contract.hasRole(admissionRole, admissionAddress));
-  const admissionConfig = await readAdmissionChainConfig(admission.provider, env.SEPOLIA_PROXY, admissionAddress);
+  const permitSigner = await EncryptedKeystoreSigner.load('ADMISSION', source); const relayer = await EncryptedKeystoreSigner.load('RELAYER', source);
+  const roleSigner = await EncryptedKeystoreSigner.load('ADMISSION_ROLE', source);
+  const admissionAddress = await permitSigner.address(); const admissionRoleAddress = await roleSigner.address(); const relayerAddress = await relayer.address();
+  if ([admissionAddress, admissionRoleAddress, relayerAddress].some((value, index, all) => all.findIndex((item) => lower(item) === lower(value)) !== index)) throw new Error('SIGNER_WALLETS_MUST_BE_SEPARATE');
+  const contract = interfaceContract(env.SEPOLIA_PROXY, permitSigner.provider); const admissionRole = await contract.ADMISSION_ROLE();
+  const admissionRoleGranted = Boolean(await contract.hasRole(admissionRole, admissionRoleAddress));
+  const admissionConfig = await readAdmissionChainConfig(permitSigner.provider, env.SEPOLIA_PROXY, admissionAddress);
   const feePolicy = await contract.feePolicy(); const forbidden = new Set([lower(env.SEPOLIA_MULTISIG), lower(env.SEPOLIA_TIMELOCK)]);
-  if ([env.SEPOLIA_MULTISIG, env.SEPOLIA_TIMELOCK].some((value) => [admissionAddress, relayerAddress].some((address) => lower(value) === lower(address)))) throw new Error('SIGNER_IS_MULTISIG_OR_TIMELOCK');
+  if ([env.SEPOLIA_MULTISIG, env.SEPOLIA_TIMELOCK].some((value) => [admissionAddress, admissionRoleAddress, relayerAddress].some((address) => lower(value) === lower(address)))) throw new Error('SIGNER_IS_MULTISIG_OR_TIMELOCK');
   try {
-    const safeOwners = await new Contract(env.SEPOLIA_MULTISIG, SAFE_ABI, admission.provider).getOwners();
+    const safeOwners = await new Contract(env.SEPOLIA_MULTISIG, SAFE_ABI, permitSigner.provider).getOwners();
     for (const owner of safeOwners) {
       const ownerAddress = lower(String(owner));
-      if ([admissionAddress, relayerAddress].some((address) => lower(address) === ownerAddress)) throw new Error('SIGNER_IS_SAFE_OWNER');
+      if ([admissionAddress, admissionRoleAddress, relayerAddress].some((address) => lower(address) === ownerAddress)) throw new Error('SIGNER_IS_SAFE_OWNER');
       forbidden.add(ownerAddress);
     }
   } catch (error) { if (error instanceof Error && error.message === 'SIGNER_IS_SAFE_OWNER') throw error; throw new Error('SAFE_OWNER_LOOKUP_FAILED'); }
-  if (feePolicy[2] && [admissionAddress, relayerAddress].some((address) => lower(String(feePolicy[2])) === lower(address))) throw new Error('SIGNER_IS_TREASURY');
-  if (forbidden.has(lower(admissionAddress)) || forbidden.has(lower(relayerAddress))) throw new Error('SIGNER_IS_PRIVILEGED_OR_FORBIDDEN');
+  if (feePolicy[2] && [admissionAddress, admissionRoleAddress, relayerAddress].some((address) => lower(String(feePolicy[2])) === lower(address))) throw new Error('SIGNER_IS_TREASURY');
+  if ([admissionAddress, admissionRoleAddress, relayerAddress].some((address) => forbidden.has(lower(address)))) throw new Error('SIGNER_IS_PRIVILEGED_OR_FORBIDDEN');
   let disputeRoleGranted = false;
   for (const roleName of GOVERNANCE_ROLE_NAMES) {
     const role = await contract[roleName]();
-    const admissionHasRole = await contract.hasRole(role, admissionAddress); const relayerHasRole = await contract.hasRole(role, relayerAddress);
-    if (roleName === 'DISPUTE_ROLE') { disputeRoleGranted = Boolean(relayerHasRole); if (admissionHasRole) throw new Error('SIGNER_HAS_PRIVILEGED_ROLE'); }
-    else if (admissionHasRole || relayerHasRole) throw new Error('SIGNER_HAS_PRIVILEGED_ROLE');
+    const permitHasRole = await contract.hasRole(role, admissionAddress); const roleHasRole = await contract.hasRole(role, admissionRoleAddress); const relayerHasRole = await contract.hasRole(role, relayerAddress);
+    if (roleName === 'DISPUTE_ROLE') { disputeRoleGranted = Boolean(relayerHasRole); if (permitHasRole || roleHasRole) throw new Error('SIGNER_HAS_PRIVILEGED_ROLE'); }
+    else if (permitHasRole || roleHasRole || relayerHasRole) throw new Error('SIGNER_HAS_PRIVILEGED_ROLE');
   }
-  const chainId = await admission.networkChainId(); if (chainId !== SEPOLIA_CHAIN_ID) throw new Error('SIGNER_PROVIDER_CHAIN_MISMATCH');
+  const chainId = await permitSigner.networkChainId(); if (chainId !== SEPOLIA_CHAIN_ID) throw new Error('SIGNER_PROVIDER_CHAIN_MISMATCH');
   const relayerBalanceWei = (await relayer.provider.getBalance(relayerAddress)).toString();
   if (BigInt(relayerBalanceWei) <= 0n) throw new Error('RELAYER_SEPOLIA_ETH_BALANCE_REQUIRED');
-  return { mode: env.SIGNER_MODE, chainId, admissionAddress, relayerAddress, admissionRoleGranted, disputeRoleGranted, rejectedPrivilegedAddresses: true, relayerBalanceWei, storedAdmissionSigner: admissionConfig.admissionSigner, admissionSignerMatchesRoleWallet: Boolean(admissionConfig.signerMatchesWallet), admissionPolicyVersion: admissionConfig.policyVersion.toString(), broadcast: 'DISABLED' };
+  return { mode: env.SIGNER_MODE, chainId, admissionAddress, admissionRoleAddress, relayerAddress, admissionRoleGranted, disputeRoleGranted, rejectedPrivilegedAddresses: true, relayerBalanceWei, storedAdmissionSigner: admissionConfig.admissionSigner, admissionSignerMatchesPermitWallet: Boolean(admissionConfig.signerMatchesWallet), admissionPolicyVersion: admissionConfig.policyVersion.toString(), broadcast: 'DISABLED' };
 }
 
 function permitValid(permit: AdmissionPermit) {
@@ -118,10 +120,9 @@ function permitValid(permit: AdmissionPermit) {
 
 export async function signAdmissionPermit(permit: AdmissionPermit, source: NodeJS.ProcessEnv = process.env) {
   permitValid(permit); const env = loadEnvironment(source); assertSepolia(env); const signer = await EncryptedKeystoreSigner.load('ADMISSION', source);
-  const contract = interfaceContract(env.SEPOLIA_PROXY, signer.provider); const role = await contract.ADMISSION_ROLE();
-  if (!await contract.hasRole(role, await signer.address())) throw new Error('ADMISSION_ROLE_NOT_GRANTED');
   const config = await readAdmissionChainConfig(signer.provider, env.SEPOLIA_PROXY, await signer.address());
   if (!config.signerMatchesWallet) throw new Error('ADMISSION_STORED_SIGNER_MISMATCH');
+  const contract = interfaceContract(env.SEPOLIA_PROXY, signer.provider);
   const rawDomain = await contract.eip712Domain();
   const fields = Number(rawDomain[0]);
   // ERC-5267 bit 0x10 denotes salt. The deployed EscrowManager reports the
@@ -138,7 +139,7 @@ export async function signAdmissionPermit(permit: AdmissionPermit, source: NodeJ
 export async function prepareAdmissionUpdate(wallet: string, approved: boolean, source: NodeJS.ProcessEnv = process.env): Promise<PreparedAdmissionUpdate> {
   if (!/^0x[0-9a-fA-F]{40}$/.test(wallet) || /^0x0{40}$/.test(wallet)) throw new Error('ADMISSION_WALLET_INVALID');
   const env = loadEnvironment(source); assertSepolia(env);
-  const signer = await EncryptedKeystoreSigner.load('ADMISSION', source); const signerAddress = await signer.address();
+  const signer = await EncryptedKeystoreSigner.load('ADMISSION_ROLE', source); const signerAddress = await signer.address();
   const contract = interfaceContract(env.SEPOLIA_PROXY, signer.provider); const role = await contract.ADMISSION_ROLE();
   if (!await contract.hasRole(role, signerAddress)) throw new Error('ADMISSION_ROLE_NOT_GRANTED');
   const data = new Interface(escrowAbi as any).encodeFunctionData('setAdmission', [wallet, approved]);

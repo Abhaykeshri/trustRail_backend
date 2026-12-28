@@ -34,6 +34,19 @@ export function disputeSettlementState(orderState: string, releaseToBuyer: boole
   if (orderState !== 'DISPUTED') throw new Error('DISPUTE_REQUIRES_FINALIZED_DISPUTED_STATE');
   return releaseToBuyer ? 'RELEASE_PENDING' : 'REFUND_PENDING';
 }
+export function replayCanonicalOrderState(events: Array<{ eventName: string; payload?: Record<string, unknown> }>) {
+  let state = 'PENDING'; let dispute = false;
+  for (const event of events) {
+    if (event.eventName === 'OrderLocked') state = 'LOCKED';
+    if (event.eventName === 'PaymentMarked') state = 'PAYMENT_MARKED';
+    if (event.eventName === 'DisputeOpened') { state = 'DISPUTED'; dispute = true; }
+    if (event.eventName === 'Released') { state = 'RELEASED'; dispute = false; }
+    if (event.eventName === 'DisputeResolved') { state = disputeResolutionState(event.payload ?? {}); dispute = false; }
+    if (event.eventName === 'OrderCancelled') { state = 'CANCELLED'; dispute = false; }
+    if (event.eventName === 'OrderExpired') { state = 'EXPIRED'; dispute = false; }
+  }
+  return { state, dispute };
+}
 export class UserRepository {
   constructor(private readonly db: Database) {}
   async byPrivySubject(subject: string) { const rows = await this.db.select().from(users).where(eq(users.privySubject, subject)).limit(1); return rows[0] ?? null; }
@@ -96,6 +109,7 @@ export class ListingRepository {
   async updateOwned(id: string, sellerWalletId: string, revision: number, changes: Partial<typeof listings.$inferInsert>) { return this.db.transaction(async (tx: Database) => { const rows = await tx.update(listings).set({ ...changes, revision: sql`${listings.revision} + 1`, updatedAt: new Date() }).where(and(eq(listings.id, id), eq(listings.sellerWalletId, sellerWalletId), eq(listings.revision, revision))).returning(); if (!rows[0]) throw new Error('STALE_OR_UNAUTHORIZED_LISTING'); await appendOutbox(tx, 'ListingUpdated', id, rows[0].revision, { listingId: id, revision: rows[0].revision }); return rows[0]; }); }
   async reserve(id: string, amount: bigint, expectedRevision?: number) { if (amount <= BigInt(0)) throw new Error('INVALID_RESERVATION_AMOUNT'); return this.db.transaction(async (tx: Database) => { const predicates = [eq(listings.id, id), eq(listings.status, 'ACTIVE'), sql`${listings.remainingRaw} >= ${amount}`]; if (expectedRevision !== undefined) predicates.push(eq(listings.revision, expectedRevision)); const rows = await tx.update(listings).set({ remainingRaw: sql`${listings.remainingRaw} - ${amount}`, revision: sql`${listings.revision} + 1`, updatedAt: new Date() }).where(and(...predicates)).returning(); if (!rows[0]) throw new Error('LISTING_INVENTORY_UNAVAILABLE_OR_STALE'); await appendOutbox(tx, 'ListingReserved', id, rows[0].revision, { listingId: id, amountRaw: amount.toString(), revision: rows[0].revision }); return rows[0]; }); }
   async restore(id: string, amount: bigint, expectedRevision?: number) { if (amount <= BigInt(0)) throw new Error('INVALID_RESTORATION_AMOUNT'); return this.db.transaction(async (tx: Database) => { const predicates = [eq(listings.id, id)]; if (expectedRevision !== undefined) predicates.push(eq(listings.revision, expectedRevision)); const rows = await tx.update(listings).set({ remainingRaw: sql`${listings.remainingRaw} + ${amount}`, revision: sql`${listings.revision} + 1`, updatedAt: new Date() }).where(and(...predicates)).returning(); if (!rows[0]) throw new Error('LISTING_RESTORATION_STALE'); await appendOutbox(tx, 'ListingRestored', id, rows[0].revision, { listingId: id, amountRaw: amount.toString(), revision: rows[0].revision }); return rows[0]; }); }
+  async undoRestore(id: string, amount: bigint) { if (amount <= 0n) throw new Error('INVALID_RESTORATION_REVERSAL'); const rows = await this.db.update(listings).set({ remainingRaw: sql`${listings.remainingRaw} - ${amount}`, revision: sql`${listings.revision} + 1`, updatedAt: new Date() }).where(and(eq(listings.id, id), sql`${listings.remainingRaw} >= ${amount}`)).returning(); if (!rows[0]) throw new Error('REORG_INVENTORY_RECONCILIATION_FAILED'); return rows[0]; }
 }
 
 export class MessageRepository {
@@ -229,7 +243,7 @@ export class OrderRepository {
   }
   async transitionAndRestore(id: string, listingId: string, amount: bigint, expectedVersion: number, from: string[], to: string) { return this.db.transaction(async (tx: Database) => { const transitioned = await new OrderRepository(tx).transition(id, expectedVersion, from, to); await new ListingRepository(tx).restore(listingId, amount); await appendOutbox(tx, 'OrderStateChanged', id, transitioned.stateVersion, { orderId: id, state: to, restoredListingId: listingId, amountRaw: amount.toString() }); return transitioned; }); }
   async createIntent(input: typeof txIntents.$inferInsert) { return this.db.transaction(async (tx: Database) => { const rows = await tx.insert(txIntents).values(input).returning(); const item = rows[0]; const orderId = (input as typeof input & { orderId?: string | null }).orderId ?? null; await appendOutbox(tx, 'TransactionIntentRequested', orderId, 1, { intentId: item.id, action: input.action, orderId }); return item; }); }
-  async requestChainAction(id: string, expectedVersion: number, from: string[], pendingState: string, action: string, payload: Record<string, unknown>) {
+  async requestChainAction(id: string, expectedVersion: number, from: string[], pendingState: string, action: string, payload: Record<string, unknown>, actorId: string) {
     return this.db.transaction(async (tx: Database) => {
       const found = await tx.select().from(orders).where(eq(orders.id, id)).limit(1);
       const current = found[0];
@@ -237,7 +251,7 @@ export class OrderRepository {
       const changed = await tx.update(orders).set({ chainState: pendingState, stateVersion: sql`${orders.stateVersion} + 1`, updatedAt: new Date() }).where(and(eq(orders.id, id), eq(orders.stateVersion, expectedVersion), inArray(orders.chainState, from))).returning();
       if (!changed[0]) throw new Error('STALE_OR_INVALID_ORDER_STATE');
       const payloadHash = `0x${createHash('sha256').update(JSON.stringify({ orderId: id, action, payload })).digest('hex')}`;
-      const intent = await tx.insert(txIntents).values({ action, orderId: id, payloadHash, payload, status: 'PENDING', txHashes: [] }).returning();
+      const intent = await tx.insert(txIntents).values({ actorId, action, orderId: id, payloadHash, payload, status: payload.execution === 'USER_SIGNED' ? 'USER_SIGNED' : 'PENDING', txHashes: [] }).returning();
       await tx.insert(outbox).values({ aggregateId: id, aggregateVersion: changed[0].stateVersion, eventType: 'OrderActionRequested', payload: { orderId: id, action, state: changed[0].chainState, intentId: intent[0]?.id } });
       return { order: changed[0], intent: intent[0] };
     });
@@ -300,14 +314,50 @@ export class ChainRepository {
   async checkpoint(chainId: number, profile: string) { const rows = await this.db.select().from(chainCheckpoints).where(and(eq(chainCheckpoints.chainId, chainId), eq(chainCheckpoints.profile, profile))).orderBy(desc(chainCheckpoints.blockNumber)).limit(1); return rows[0] ?? null; }
   async checkpointAt(chainId: number, profile: string, blockNumber: bigint) { const rows = await this.db.select().from(chainCheckpoints).where(and(eq(chainCheckpoints.chainId, chainId), eq(chainCheckpoints.profile, profile), eq(chainCheckpoints.blockNumber, blockNumber))).limit(1); return rows[0] ?? null; }
   async saveCheckpoint(input: any) { const rows = await this.db.insert(chainCheckpoints).values(input).onConflictDoUpdate({ target: [chainCheckpoints.chainId, chainCheckpoints.profile, chainCheckpoints.blockNumber], set: { blockHash: input.blockHash, parentHash: input.parentHash, scanCursor: input.scanCursor, finalized: input.finalized } }).returning(); return rows[0]; }
-  async insertEvent(input: typeof chainEvents.$inferInsert) { const rows = await this.db.insert(chainEvents).values(input).onConflictDoNothing().returning(); return rows[0] ?? null; }
+  async insertEvent(input: typeof chainEvents.$inferInsert) {
+    const existing = await this.db.select().from(chainEvents).where(and(eq(chainEvents.chainId, input.chainId), eq(chainEvents.transactionHash, input.transactionHash), eq(chainEvents.logIndex, input.logIndex))).limit(1);
+    if (existing[0]?.canonical) return null;
+    if (existing[0]) {
+      const rows = await this.db.update(chainEvents).set({ blockNumber: input.blockNumber, blockHash: input.blockHash, eventName: input.eventName, orderId: input.orderId, payload: input.payload, canonical: true, finalized: input.finalized }).where(eq(chainEvents.id, existing[0].id)).returning();
+      return rows[0] ?? null;
+    }
+    const rows = await this.db.insert(chainEvents).values(input).returning(); return rows[0] ?? null;
+  }
   async reconcileAdmission(wallet: string, approved: boolean, epoch: bigint, blockNumber: bigint) {
     const rows = await this.db.update(wallets).set({ admissionStatus: approved ? 'APPROVED' : 'REVOKED', admissionEpoch: epoch, confirmedBlock: blockNumber }).where(and(eq(wallets.chainId, 11155111), eq(wallets.address, wallet.toLowerCase()))).returning();
     if (rows[0]) await appendOutbox(this.db, 'AdmissionUpdated', rows[0].id, Number(epoch), { walletId: rows[0].id, wallet: wallet.toLowerCase(), approved, epoch: epoch.toString(), blockNumber: blockNumber.toString() });
     return rows[0] ?? null;
   }
-  async insertEventAndReconcile(input: typeof chainEvents.$inferInsert) { return this.db.transaction(async (tx: Database) => { const repo = new ChainRepository(tx); const inserted = await repo.insertEvent(input); const event = input as typeof input & { orderId?: string }; if (inserted) { let localOrderId: string | null = null; if (event.orderId) { const local = await tx.select({ id: orders.id }).from(orders).where(eq(orders.orderId, event.orderId)).limit(1); localOrderId = local[0]?.id ?? null; await repo.reconcileOrderWithin(tx, event.orderId, input.eventName, input.payload as Record<string, unknown>); } if (input.eventName === 'FeeUpdated') { const payload = input.payload as Record<string, unknown>; let operationId = typeof payload.operationId === 'string' ? payload.operationId : null; if (!operationId) { const intent = await tx.select({ payload: txIntents.payload }).from(txIntents).where(sql`${txIntents.txHashes} @> ${JSON.stringify([input.transactionHash])}::jsonb`).limit(1); const intentPayload = intent[0]?.payload as Record<string, unknown> | undefined; operationId = typeof intentPayload?.operationId === 'string' ? intentPayload.operationId : null; } if (operationId) await tx.update(feeProposals).set({ status: 'CONFIRMED', confirmedEventId: inserted.id }).where(and(eq(feeProposals.timelockOperation, operationId), eq(feeProposals.status, 'APPROVED'))); } await repo.appendLedger(tx, inserted.id, input.transactionHash, input.logIndex, input.eventName, input.payload as Record<string, unknown>, localOrderId); } return inserted; }); }
-  async markNonCanonical(chainId: number, profile: string, fromBlock: bigint) { return this.db.transaction(async (tx: Database) => { const affected = await tx.select().from(chainEvents).where(and(eq(chainEvents.chainId, chainId), eq(chainEvents.profile, profile), sql`${chainEvents.blockNumber} >= ${fromBlock}`, eq(chainEvents.canonical, true))); const ids = affected.map((event: any) => event.id); const orderIds = affected.map((event: any) => event.orderId).filter(Boolean); if (ids.length) await tx.delete(ledgerEntries).where(inArray(ledgerEntries.chainEventId, ids)); await tx.update(chainEvents).set({ canonical: false }).where(and(eq(chainEvents.chainId, chainId), eq(chainEvents.profile, profile), sql`${chainEvents.blockNumber} >= ${fromBlock}`)); if (orderIds.length) await tx.update(orders).set({ chainState: 'REORG_PENDING', updatedAt: new Date(), stateVersion: sql`${orders.stateVersion} + 1` }).where(inArray(orders.orderId, orderIds)); return affected.length; }); }
+  async insertEventAndReconcile(input: typeof chainEvents.$inferInsert) { return this.db.transaction(async (tx: Database) => { const repo = new ChainRepository(tx); const inserted = await repo.insertEvent(input); const event = input as typeof input & { orderId?: string }; if (inserted) { let localOrderId: string | null = null; if (event.orderId) { const local = await tx.select({ id: orders.id }).from(orders).where(eq(orders.orderId, event.orderId)).limit(1); localOrderId = local[0]?.id ?? null; await repo.reconcileOrderWithin(tx, event.orderId, input.eventName, input.payload as Record<string, unknown>); } if (input.eventName === 'FeeUpdated') { const payload = input.payload as Record<string, unknown>; let operationId = typeof payload.operationId === 'string' ? payload.operationId : null; if (!operationId) { const executed = await tx.select({ payload: chainEvents.payload }).from(chainEvents).where(and(eq(chainEvents.transactionHash, input.transactionHash), eq(chainEvents.eventName, 'TimelockCallExecuted'), eq(chainEvents.canonical, true))).limit(1); operationId = typeof executed[0]?.payload === 'object' && executed[0]?.payload && typeof (executed[0].payload as any).operationId === 'string' ? (executed[0].payload as any).operationId : null; } if (!operationId) { const intent = await tx.select({ payload: txIntents.payload }).from(txIntents).where(sql`${txIntents.txHashes} @> ${JSON.stringify([input.transactionHash])}::jsonb`).limit(1); const intentPayload = intent[0]?.payload as Record<string, unknown> | undefined; operationId = typeof intentPayload?.operationId === 'string' ? intentPayload.operationId : null; } if (operationId) await tx.update(feeProposals).set({ status: 'CONFIRMED', confirmedEventId: inserted.id }).where(and(eq(feeProposals.timelockOperation, operationId), eq(feeProposals.status, 'APPROVED'))); } await repo.appendLedger(tx, inserted.id, input.transactionHash, input.logIndex, input.eventName, input.payload as Record<string, unknown>, localOrderId); } return inserted; }); }
+  async markNonCanonical(chainId: number, profile: string, fromBlock: bigint) { return this.db.transaction(async (tx: Database) => {
+    const affected = await tx.select().from(chainEvents).where(and(eq(chainEvents.chainId, chainId), eq(chainEvents.profile, profile), sql`${chainEvents.blockNumber} >= ${fromBlock}`, eq(chainEvents.canonical, true)));
+    const ids = affected.map((event: any) => event.id); const orderIds = [...new Set(affected.map((event: any) => event.orderId).filter(Boolean))] as string[];
+    if (ids.length) await tx.delete(ledgerEntries).where(inArray(ledgerEntries.chainEventId, ids));
+    await tx.update(chainEvents).set({ canonical: false }).where(and(eq(chainEvents.chainId, chainId), eq(chainEvents.profile, profile), sql`${chainEvents.blockNumber} >= ${fromBlock}`));
+    for (const orderId of orderIds) {
+      const canonical = await tx.select({ eventName: chainEvents.eventName, payload: chainEvents.payload }).from(chainEvents).where(and(eq(chainEvents.chainId, chainId), eq(chainEvents.profile, profile), eq(chainEvents.orderId, orderId), eq(chainEvents.canonical, true))).orderBy(chainEvents.blockNumber, chainEvents.logIndex);
+      const replay = replayCanonicalOrderState(canonical as any);
+      await tx.update(orders).set({ chainState: replay.state, updatedAt: new Date(), stateVersion: sql`${orders.stateVersion} + 1` }).where(eq(orders.orderId, orderId));
+      const disputeEvents = canonical.filter((event: any) => event.eventName === 'DisputeOpened' || event.eventName === 'DisputeResolved');
+      if (disputeEvents.length) {
+        const latest = disputeEvents[disputeEvents.length - 1] as any;
+        await tx.update(cases).set({ status: latest.eventName === 'DisputeResolved' ? 'RESOLVED' : 'OPEN' }).where(eq(cases.orderId, (await tx.select({ id: orders.id }).from(orders).where(eq(orders.orderId, orderId)).limit(1))[0]?.id ?? ''));
+      }
+      const orphanedRestores = affected.filter((event: any) => event.orderId === orderId && (event.eventName === 'OrderCancelled' || event.eventName === 'OrderExpired' || (event.eventName === 'DisputeResolved' && (event.payload as any)?.releasedToBuyer !== true)));
+      if (orphanedRestores.length) { const row = (await tx.select({ id: orders.id, offerId: orders.offerId, netRaw: orders.netRaw }).from(orders).where(eq(orders.orderId, orderId)).limit(1))[0]; const listing = row ? (await tx.select({ listingId: negotiations.listingId }).from(offers).innerJoin(negotiations, eq(offers.negotiationId, negotiations.id)).where(eq(offers.id, row.offerId)).limit(1))[0] : null; if (listing) await new ListingRepository(tx).undoRestore(listing.listingId, BigInt(row.netRaw) * BigInt(orphanedRestores.length)); }
+    }
+    const admissionEvents = affected.filter((event: any) => event.eventName === 'AdmissionUpdated');
+    for (const orphaned of admissionEvents) {
+      const wallet = String((orphaned.payload as any)?.wallet ?? '').toLowerCase();
+      if (!wallet) continue;
+      const surviving = await tx.select({ payload: chainEvents.payload, blockNumber: chainEvents.blockNumber }).from(chainEvents).where(and(eq(chainEvents.chainId, chainId), eq(chainEvents.profile, profile), eq(chainEvents.eventName, 'AdmissionUpdated'), eq(chainEvents.canonical, true), sql`lower(${chainEvents.payload}->>'wallet') = ${wallet}`)).orderBy(desc(chainEvents.blockNumber)).limit(1);
+      const payload = surviving[0]?.payload as any;
+      await tx.update(wallets).set({ admissionStatus: payload?.approved === true ? 'APPROVED' : payload ? 'REVOKED' : 'PENDING', admissionEpoch: payload?.epoch === undefined ? null : BigInt(String(payload.epoch)), confirmedBlock: surviving[0]?.blockNumber ?? null }).where(and(eq(wallets.chainId, chainId), eq(wallets.address, wallet)));
+    }
+    const orphanedHashes = affected.map((event: any) => event.transactionHash); if (orphanedHashes.length) await tx.update(txIntents).set({ status: 'PENDING', leaseUntil: null }).where(and(eq(txIntents.status, 'CONFIRMED'), sql`${txIntents.txHashes} ?| ARRAY[${sql.join(orphanedHashes.map((hash: string) => sql`${hash}`), sql`, `)}]`));
+    if (ids.length) await tx.update(feeProposals).set({ status: 'APPROVED', confirmedEventId: null }).where(inArray(feeProposals.confirmedEventId, ids));
+    return affected.length;
+  }); }
   private async appendLedger(db: Database, chainEventId: string, transactionHash: string, logIndex: number, eventName: string, payload: Record<string, unknown>, orderId: string | null) {
     const amount = (value: unknown) => typeof value === 'bigint' ? value : BigInt(String(value ?? 0));
     // Released has no asset field in the ABI. Resolve it from the authoritative

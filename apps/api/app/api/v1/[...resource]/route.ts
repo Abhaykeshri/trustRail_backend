@@ -16,7 +16,7 @@ import { deterministicMeetingId } from '../../../../../../packages/identity/src/
 import { getCachedJson, setCachedJson, invalidateCache, securityRedis } from '../../../../../../packages/infrastructure/src/redis-cache';
 import { Contract, JsonRpcProvider } from 'ethers';
 import { fiatMinorUnits } from '../../../../../../packages/marketplace/src/economics';
-import { prepareFeeGovernance, signAdmissionPermit, encodeIntentCalldata } from '@trustrail/chain';
+import { prepareFeeGovernance, signAdmissionPermit, encodeIntentCalldata, readAdmissionChainConfig } from '@trustrail/chain';
 import { revokePrivySessions } from '@trustrail/identity/privy-sessions';
 import { quoteHash } from '../../../../../../packages/marketplace/src/quote';
 import { hexlify, toUtf8Bytes } from 'ethers';
@@ -195,12 +195,15 @@ async function execute(request: Request, resource: string[]) {
       if (actor.userId !== (input.walletRole === 'BUYER' ? negotiation.buyerId : negotiation.sellerId)) throw new Error('ADMISSION_WALLET_ROLE_FORBIDDEN');
       const validUntil = Math.floor(Math.min(order.deadline?.getTime() ?? Date.now(), offer.expiry.getTime()) / 1000);
       if (validUntil <= Math.floor(Date.now() / 1000)) throw new Error('ADMISSION_ORDER_EXPIRED');
+      const chainProvider = new JsonRpcProvider(configured.SEPOLIA_RPC_URL, configured.CHAIN_ID, { staticNetwork: true });
+      const wallet = input.walletRole === 'BUYER' ? buyerWallet : sellerWallet;
+      const chainAdmission = await readAdmissionChainConfig(chainProvider, configured.SEPOLIA_PROXY, wallet.address);
+      if (chainAdmission.approved !== true || chainAdmission.epoch === undefined) throw new Error('ADMISSION_WALLET_NOT_APPROVED_ONCHAIN');
       const quote = { orderId: order.orderId as `0x${string}`, buyer: buyerWallet.address as `0x${string}`, seller: sellerWallet.address as `0x${string}`, asset: order.asset as `0x${string}`, netRaw: order.netRaw, feeBps: BigInt(offer.feeBps), fiatMinorUnits: offer.fiatMinorUnits, fiatCurrency: fiatCurrencyBytes3(listing.fiatCurrency), priceNumerator: offer.priceNumerator, priceDenominator: offer.priceDenominator, listingRevision: BigInt(offer.listingRevision), offerId: offer.offerId as `0x${string}`, offerVersion: BigInt(offer.version), nonce: BigInt(signing.quote_nonce), validUntil: BigInt(validUntil) };
       const hashedQuote = quoteHash(quote, configured.CHAIN_ID, configured.SEPOLIA_PROXY as `0x${string}`);
-      const wallet = input.walletRole === 'BUYER' ? buyerWallet : sellerWallet;
       const counterparty = input.walletRole === 'BUYER' ? sellerWallet.address : buyerWallet.address;
       const permitNonce = input.walletRole === 'BUYER' ? signing.buyer_permit_nonce : signing.seller_permit_nonce;
-      const permit = { orderId: order.orderId, quoteHash: hashedQuote, wallet: wallet.address, counterparty, asset: order.asset, netAmount: order.netRaw.toString(), feeBps: String(offer.feeBps), policyVersion: '1', epoch: String(wallet.admissionEpoch ?? 0), nonce: String(permitNonce), validUntil: String(validUntil) };
+      const permit = { orderId: order.orderId, quoteHash: hashedQuote, wallet: wallet.address, counterparty, asset: order.asset, netAmount: order.netRaw.toString(), feeBps: String(offer.feeBps), policyVersion: chainAdmission.policyVersion.toString(), epoch: chainAdmission.epoch.toString(), nonce: String(permitNonce), validUntil: String(validUntil) };
       const signed = await signAdmissionPermit(permit, process.env);
       return await finish(safeResponse({ permit, signature: signed, quoteHash: hashedQuote, source: 'accepted-order' }, { status: 201 }));
     }
@@ -245,29 +248,29 @@ async function execute(request: Request, resource: string[]) {
           }
           const expectedHash = quoteHash({ orderId: input.quote.orderId as `0x${string}`, buyer: buyerWallet.address as `0x${string}`, seller: sellerWallet.address as `0x${string}`, asset: order.asset as `0x${string}`, netRaw: order.netRaw, feeBps: BigInt(offerRecord.feeBps), fiatMinorUnits: offerRecord.fiatMinorUnits, fiatCurrency: fiatCurrencyBytes3(listing.fiatCurrency), priceNumerator: offerRecord.priceNumerator, priceDenominator: offerRecord.priceDenominator, listingRevision: BigInt(offerRecord.listingRevision), offerId: offerRecord.offerId as `0x${string}`, offerVersion: BigInt(offerRecord.version), nonce: BigInt(signing.quote_nonce), validUntil: BigInt(input.quote.validUntil) }, config.CHAIN_ID, config.SEPOLIA_PROXY as `0x${string}`);
           if (input.buyerPermit.quoteHash.toLowerCase() !== expectedHash.toLowerCase() || input.sellerPermit.quoteHash.toLowerCase() !== expectedHash.toLowerCase()) throw new Error('PERMIT_QUOTE_HASH_MISMATCH');
-          const result = await repository.requestChainAction(order.id, input.expectedVersion, ['PENDING'], 'LOCK_PENDING', 'LOCK_ORDER', { execution: 'RELAYER', functionName: 'lockOrder', args: [order.orderId, input.quote, input.buyerPermit, input.buyerPermitSignature, input.sellerPermit, input.sellerPermitSignature, input.buyerSignature, input.sellerSignatureForLock] });
+          const result = await repository.requestChainAction(order.id, input.expectedVersion, ['PENDING'], 'LOCK_PENDING', 'LOCK_ORDER', { execution: 'RELAYER', functionName: 'lockOrder', args: [order.orderId, input.quote, input.buyerPermit, input.buyerPermitSignature, input.sellerPermit, input.sellerPermitSignature, input.buyerSignature, input.sellerSignatureForLock] }, actor.userId);
           return await finish(safeResponse(result, { status: 202 }));
         }
         if (action === 'mark-paid') {
           if (!isBuyer) throw new Error('ONLY_BUYER_CAN_MARK_PAID'); if (!input.claimNonce) throw new Error('PAYMENT_CLAIM_NONCE_REQUIRED');
-          const result = await repository.requestChainAction(order.id, input.expectedVersion, ['LOCKED'], 'PAYMENT_PENDING', 'MARK_PAYMENT_SENT', { execution: 'USER_SIGNED', walletAddress: (await db.select().from(wallets).where(eq(wallets.id, order.buyerWalletId)).limit(1))[0]?.address, functionName: 'markPaymentSent', args: [order.orderId, input.claimNonce] });
+          const result = await repository.requestChainAction(order.id, input.expectedVersion, ['LOCKED'], 'PAYMENT_PENDING', 'MARK_PAYMENT_SENT', { execution: 'USER_SIGNED', walletAddress: (await db.select().from(wallets).where(eq(wallets.id, order.buyerWalletId)).limit(1))[0]?.address, functionName: 'markPaymentSent', args: [order.orderId, input.claimNonce] }, actor.userId);
           return await finish(safeResponse(result, { status: 202 }));
         }
         if (action === 'cancel') {
           if (!isBuyer) throw new Error('ONLY_BUYER_CAN_CANCEL');
-          const result = await repository.requestChainAction(order.id, input.expectedVersion, ['PENDING','LOCKED'], 'CANCEL_PENDING', 'CANCEL_UNPAID', { execution: 'USER_SIGNED', walletAddress: (await db.select().from(wallets).where(eq(wallets.id, order.buyerWalletId)).limit(1))[0]?.address, functionName: 'cancelUnpaid', args: [order.orderId] });
+          const result = await repository.requestChainAction(order.id, input.expectedVersion, ['PENDING','LOCKED'], 'CANCEL_PENDING', 'CANCEL_UNPAID', { execution: 'USER_SIGNED', walletAddress: (await db.select().from(wallets).where(eq(wallets.id, order.buyerWalletId)).limit(1))[0]?.address, functionName: 'cancelUnpaid', args: [order.orderId] }, actor.userId);
           return await finish(safeResponse(result, { status: 202 }));
         }
         if (action === 'release') {
           if (!isSeller && actor.role !== 'ADMIN') throw new Error('ONLY_SELLER_CAN_RELEASE');
           if (!input.authorizationNonce || !input.validUntil || !input.sellerSignature) throw new Error('RELEASE_AUTHORIZATION_REQUIRED');
-          const result = await repository.requestChainAction(order.id, input.expectedVersion, ['PAYMENT_MARKED'], 'RELEASE_PENDING', 'RELEASE_ORDER', { execution: 'RELAYER', functionName: 'releaseOrder', args: [order.orderId, input.authorizationNonce, input.validUntil, input.sellerSignature] });
+          const result = await repository.requestChainAction(order.id, input.expectedVersion, ['PAYMENT_MARKED'], 'RELEASE_PENDING', 'RELEASE_ORDER', { execution: 'RELAYER', functionName: 'releaseOrder', args: [order.orderId, input.authorizationNonce, input.validUntil, input.sellerSignature] }, actor.userId);
           return await finish(safeResponse(result, { status: 202 }));
         }
         if (action === 'dispute') {
           if (!isBuyer && !isSeller) throw new Error('ONLY_PARTICIPANT_CAN_DISPUTE'); if (!input.evidenceCommitment) throw new Error('DISPUTE_EVIDENCE_COMMITMENT_REQUIRED');
           const walletAddress = (await db.select().from(wallets).where(eq(wallets.id, isBuyer ? order.buyerWalletId : order.sellerWalletId)).limit(1))[0]?.address;
-          const result = await repository.requestChainAction(order.id, input.expectedVersion, ['LOCKED','PAYMENT_MARKED','RELEASE_PENDING'], 'DISPUTE_PENDING', 'RAISE_DISPUTE', { execution: 'USER_SIGNED', walletAddress, functionName: 'raiseDispute', args: [order.orderId, input.evidenceCommitment] });
+          const result = await repository.requestChainAction(order.id, input.expectedVersion, ['LOCKED','PAYMENT_MARKED','RELEASE_PENDING'], 'DISPUTE_PENDING', 'RAISE_DISPUTE', { execution: 'USER_SIGNED', walletAddress, functionName: 'raiseDispute', args: [order.orderId, input.evidenceCommitment] }, actor.userId);
           return await finish(safeResponse(result, { status: 202 }));
         }
       }

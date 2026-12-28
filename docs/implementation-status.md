@@ -57,6 +57,18 @@
 - [x] Railway load evidence: `pnpm test:load` ran 100 iterations at concurrency 10 against PostgreSQL, Redis and Kafka with TLS/SASL validation retained. Results: PostgreSQL SELECT 1 p50 214.06 ms / p95 1649.53 ms / p99 1848.02 ms; Redis SET/GET p50 683.99 ms / p95 709.75 ms / p99 709.77 ms; Kafka produce p50 216.43 ms / p95 461.79 ms / p99 469.01 ms. These are infrastructure measurements, not an HTTP API capacity claim.
 - [x] Deployment/handoff docs: Railpack commands, architecture and security boundary documented.
 
+## Final source implementation pass (2026-12-28)
+
+- [x] Transaction intent ownership: `requestChainAction` now persists the authenticated `actorId`; all lock, payment, cancellation, release and dispute API callers pass it. User-signed hash submission remains actor-scoped and validates the persisted wallet/calldata before accepting a hash.
+- [x] Admission responsibility separation: permit signing loads the stored `admissionSigner`; `setAdmission` preparation loads the independent `ADMISSION_ROLE` signer and checks only that role. Signer verification reports both addresses separately and keeps all broadcast gates disabled.
+- [x] Dynamic admission policy: permit issuance reads the current on-chain policy version, wallet approval and epoch immediately before signing; unavailable or unapproved chain state fails closed.
+- [x] Reorg recovery: canonical order/dispute state is replayed from surviving events; orphaned journals and confirmed intents are rolled back; listing restoration is reversed once; admission wallet state and fee proposal confirmation are reconstructed; non-canonical log rows can be reactivated when the same event becomes canonical again.
+- [x] Timelock fee reconciliation: indexed `CallExecuted` logs are stored as `TimelockCallExecuted` with operation IDs, and same-receipt `FeeUpdated` events are correlated to the matching approved fee proposal.
+- [x] Regression evidence: 43 tests pass, including canonical replay for release, refund and cancellation, signer-domain, transaction-hash mapping, KMS/malware fail-closed behavior and provider adapter tests.
+- [x] Verification evidence for this pass: `pnpm typecheck`, `pnpm lint`, `pnpm db:check`, `pnpm db:migrate`, `pnpm db:verify-tables` (22), `pnpm openapi:check` (47 routes/54 methods), `pnpm test`, all package builds, `pnpm infra:check`, `pnpm test:live`, `pnpm test:integration`, `pnpm test:providers`, and `pnpm test:load` (100 iterations/concurrency 10) passed. Production API build passed.
+- [ ] Coverage target: `pnpm test:coverage` passes 43/43 but reports 43.78% lines and 84.95% branches overall. The requested 95% critical-line / 90% critical-branch target is not met and is not being represented as PASS.
+- [ ] Live authenticated Buyer/Seller/Admin workflow and live chain settlement remain BLOCKED by unavailable isolated authenticated fixtures, missing on-chain Admission/Relayer authorization, and explicit broadcast/trading-disabled controls. No governance operation or transaction was executed.
+
 ## Corrective integration pass (2026-12-28, commit after 3be9c98)
 
 - [x] Admission configuration reads deployed ERC-7201 `admissionSigner` and `admissionVersion` read-only, reports the independent `ADMISSION_ROLE` check, and prepares (without executing) `setAdmissionSigner` Safe/Timelock calldata with a unique salt.

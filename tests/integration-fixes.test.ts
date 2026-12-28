@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { normalizedTxHashes, trustRailEip712Domain, prepareAdmissionSignerGovernance } from '../packages/chain/src';
+import { replayCanonicalOrderState } from '../packages/db/src/repositories';
 import { HttpEnvelopeEncryptionProvider, HttpMalwareScanner, createProductionKycProviders } from '../packages/infrastructure/src/secure-kyc';
 
 describe('integration defect regressions', () => {
@@ -12,6 +13,17 @@ describe('integration defect regressions', () => {
     expect(normalizedTxHashes({ tx_hashes: ['0xabc', 4] })).toEqual(['0xabc']);
     expect(normalizedTxHashes({ txHashes: ['0xdef'] })).toEqual(['0xdef']);
     expect(normalizedTxHashes({ tx_hashes: null })).toEqual([]);
+  });
+
+  it('replays surviving canonical order events after a reorg, including both dispute outcomes', () => {
+    const common = [
+      { eventName: 'OrderLocked' },
+      { eventName: 'PaymentMarked' },
+      { eventName: 'DisputeOpened' }
+    ];
+    expect(replayCanonicalOrderState([...common, { eventName: 'DisputeResolved', payload: { releasedToBuyer: true } }])).toEqual({ state: 'RELEASED', dispute: false });
+    expect(replayCanonicalOrderState([...common, { eventName: 'DisputeResolved', payload: { releasedToBuyer: false } }])).toEqual({ state: 'REFUNDED', dispute: false });
+    expect(replayCanonicalOrderState([...common, { eventName: 'OrderCancelled' }])).toEqual({ state: 'CANCELLED', dispute: false });
   });
 
   it('prepares the separate stored admissionSigner governance operation', () => {
