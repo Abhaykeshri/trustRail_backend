@@ -3,6 +3,7 @@ import { isAbsolute, resolve } from 'node:path';
 import { Contract, Interface, JsonRpcProvider, Transaction, Wallet, keccak256, type HDNodeWallet, type TransactionRequest } from 'ethers';
 import { loadEnvironment, type Environment } from '@trustrail/config';
 import { escrowAbi } from './index';
+import { readAdmissionChainConfig } from './admission-config';
 
 const SEPOLIA_CHAIN_ID = 11155111;
 const ROLE_CONFIG: Record<'ADMISSION' | 'RELAYER', { reference: 'ADMISSION_SIGNER_REF' | 'RELAYER_SIGNER_REF'; password: 'ADMISSION_SIGNER_PASSWORD' | 'RELAYER_SIGNER_PASSWORD'; privateKey: 'ADMISSION_PRIVATE_KEY' | 'RELAYER_PRIVATE_KEY' }> = {
@@ -38,11 +39,13 @@ export type AdmissionPermit = {
 export type SignerVerification = {
   mode: Environment['SIGNER_MODE']; chainId: number; admissionAddress: string; relayerAddress: string;
   admissionRoleGranted: boolean; disputeRoleGranted: boolean; rejectedPrivilegedAddresses: boolean; relayerBalanceWei: string; broadcast: 'DISABLED';
+  storedAdmissionSigner: string; admissionSignerMatchesRoleWallet: boolean; admissionPolicyVersion: string;
 };
 export type PreparedRelayerTransaction = {
   to: string; data: string; value: string; nonce: number; gasLimit: string; maxFeePerGas: string; maxPriorityFeePerGas: string;
   functionName: string; requestHash: string; idempotencyKey: string;
 };
+export type PreparedAdmissionUpdate = { to: string; data: string; wallet: string; approved: boolean; gasLimit: string; signer: string; broadcast: 'DISABLED' };
 
 function assertSepolia(env: Environment, execution = false) {
   if (env.CHAIN_ID !== SEPOLIA_CHAIN_ID) throw new Error('SIGNER_ADAPTER_SEPOLIA_ONLY');
@@ -81,6 +84,7 @@ export async function verifyAdmissionSigner(source: NodeJS.ProcessEnv = process.
   if (lower(admissionAddress) === lower(relayerAddress)) throw new Error('ADMISSION_RELAYER_MUST_BE_SEPARATE');
   const contract = interfaceContract(env.SEPOLIA_PROXY, admission.provider); const admissionRole = await contract.ADMISSION_ROLE();
   const admissionRoleGranted = Boolean(await contract.hasRole(admissionRole, admissionAddress));
+  const admissionConfig = await readAdmissionChainConfig(admission.provider, env.SEPOLIA_PROXY, admissionAddress);
   const feePolicy = await contract.feePolicy(); const forbidden = new Set([lower(env.SEPOLIA_MULTISIG), lower(env.SEPOLIA_TIMELOCK)]);
   if ([env.SEPOLIA_MULTISIG, env.SEPOLIA_TIMELOCK].some((value) => [admissionAddress, relayerAddress].some((address) => lower(value) === lower(address)))) throw new Error('SIGNER_IS_MULTISIG_OR_TIMELOCK');
   try {
@@ -103,7 +107,7 @@ export async function verifyAdmissionSigner(source: NodeJS.ProcessEnv = process.
   const chainId = await admission.networkChainId(); if (chainId !== SEPOLIA_CHAIN_ID) throw new Error('SIGNER_PROVIDER_CHAIN_MISMATCH');
   const relayerBalanceWei = (await relayer.provider.getBalance(relayerAddress)).toString();
   if (BigInt(relayerBalanceWei) <= 0n) throw new Error('RELAYER_SEPOLIA_ETH_BALANCE_REQUIRED');
-  return { mode: env.SIGNER_MODE, chainId, admissionAddress, relayerAddress, admissionRoleGranted, disputeRoleGranted, rejectedPrivilegedAddresses: true, relayerBalanceWei, broadcast: 'DISABLED' };
+  return { mode: env.SIGNER_MODE, chainId, admissionAddress, relayerAddress, admissionRoleGranted, disputeRoleGranted, rejectedPrivilegedAddresses: true, relayerBalanceWei, storedAdmissionSigner: admissionConfig.admissionSigner, admissionSignerMatchesRoleWallet: Boolean(admissionConfig.signerMatchesWallet), admissionPolicyVersion: admissionConfig.policyVersion.toString(), broadcast: 'DISABLED' };
 }
 
 function permitValid(permit: AdmissionPermit) {
@@ -116,6 +120,8 @@ export async function signAdmissionPermit(permit: AdmissionPermit, source: NodeJ
   permitValid(permit); const env = loadEnvironment(source); assertSepolia(env); const signer = await EncryptedKeystoreSigner.load('ADMISSION', source);
   const contract = interfaceContract(env.SEPOLIA_PROXY, signer.provider); const role = await contract.ADMISSION_ROLE();
   if (!await contract.hasRole(role, await signer.address())) throw new Error('ADMISSION_ROLE_NOT_GRANTED');
+  const config = await readAdmissionChainConfig(signer.provider, env.SEPOLIA_PROXY, await signer.address());
+  if (!config.signerMatchesWallet) throw new Error('ADMISSION_STORED_SIGNER_MISMATCH');
   const rawDomain = await contract.eip712Domain();
   const fields = Number(rawDomain[0]);
   // ERC-5267 bit 0x10 denotes salt. The deployed EscrowManager reports the
@@ -124,6 +130,22 @@ export async function signAdmissionPermit(permit: AdmissionPermit, source: NodeJ
   const domain = trustRailEip712Domain(Number(rawDomain[3]), String(rawDomain[4]));
   if (String(rawDomain[1]) !== domain.name || String(rawDomain[2]) !== domain.version) throw new Error('EIP712_DOMAIN_MISMATCH');
   return signer.wallet.signTypedData(domain, EIP712_TYPES, permit);
+}
+
+/** Read-only/preflight orchestration for EscrowManager.setAdmission. The
+ * caller must submit this calldata through the authorized Admission wallet;
+ * this adapter intentionally has no broadcast path. */
+export async function prepareAdmissionUpdate(wallet: string, approved: boolean, source: NodeJS.ProcessEnv = process.env): Promise<PreparedAdmissionUpdate> {
+  if (!/^0x[0-9a-fA-F]{40}$/.test(wallet) || /^0x0{40}$/.test(wallet)) throw new Error('ADMISSION_WALLET_INVALID');
+  const env = loadEnvironment(source); assertSepolia(env);
+  const signer = await EncryptedKeystoreSigner.load('ADMISSION', source); const signerAddress = await signer.address();
+  const contract = interfaceContract(env.SEPOLIA_PROXY, signer.provider); const role = await contract.ADMISSION_ROLE();
+  if (!await contract.hasRole(role, signerAddress)) throw new Error('ADMISSION_ROLE_NOT_GRANTED');
+  const data = new Interface(escrowAbi as any).encodeFunctionData('setAdmission', [wallet, approved]);
+  try { await signer.provider.call({ to: env.SEPOLIA_PROXY, data, from: signerAddress, value: 0n }); } catch { throw new Error('ADMISSION_UPDATE_SIMULATION_REVERTED'); }
+  const gas = await signer.provider.estimateGas({ to: env.SEPOLIA_PROXY, data, from: signerAddress, value: 0n });
+  if (gas > BigInt(env.RELAYER_MAX_GAS)) throw new Error('ADMISSION_UPDATE_GAS_LIMIT_EXCEEDED');
+  return { to: env.SEPOLIA_PROXY, data, wallet: wallet.toLowerCase(), approved, gasLimit: gas.toString(), signer: signerAddress, broadcast: 'DISABLED' };
 }
 
 const preparedByKey = new Map<string, PreparedRelayerTransaction>();
@@ -225,7 +247,15 @@ export async function inspectRelayerTransaction(txHash: string, source: NodeJS.P
   const env = loadEnvironment(source); assertSepolia(env);
   const rpc = provider(env);
   const receipt = await rpc.getTransactionReceipt(txHash);
-  if (receipt) return { status: receipt.status === 1 ? 'CONFIRMED' as const : 'FAILED' as const, hash: txHash, receipt };
+  if (receipt) {
+    if (lower(receipt.to ?? '') !== lower(env.SEPOLIA_PROXY)) return { status: 'FAILED' as const, hash: txHash, receipt };
+    if (receipt.status !== 1) return { status: 'FAILED' as const, hash: txHash, receipt };
+    const block = await rpc.getBlock(receipt.blockNumber);
+    if (!block || lower(block.hash ?? '') !== lower(receipt.blockHash)) return { status: 'UNKNOWN' as const, hash: txHash, receipt: null };
+    const confirmations = await rpc.getBlockNumber() - receipt.blockNumber + 1;
+    if (confirmations < env.CHAIN_CONFIRMATIONS) return { status: 'PENDING' as const, hash: txHash, receipt };
+    return { status: 'CONFIRMED' as const, hash: txHash, receipt };
+  }
   const pending = await rpc.getTransaction(txHash);
   return pending ? { status: 'PENDING' as const, hash: txHash, receipt: null } : { status: 'UNKNOWN' as const, hash: txHash, receipt: null };
 }

@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { normalizedTxHashes, trustRailEip712Domain } from '../packages/chain/src';
+import { normalizedTxHashes, trustRailEip712Domain, prepareAdmissionSignerGovernance } from '../packages/chain/src';
 import { HttpEnvelopeEncryptionProvider, HttpMalwareScanner, createProductionKycProviders } from '../packages/infrastructure/src/secure-kyc';
 
 describe('integration defect regressions', () => {
@@ -12,6 +12,15 @@ describe('integration defect regressions', () => {
     expect(normalizedTxHashes({ tx_hashes: ['0xabc', 4] })).toEqual(['0xabc']);
     expect(normalizedTxHashes({ txHashes: ['0xdef'] })).toEqual(['0xdef']);
     expect(normalizedTxHashes({ tx_hashes: null })).toEqual([]);
+  });
+
+  it('prepares the separate stored admissionSigner governance operation', () => {
+    const prepared = prepareAdmissionSignerGovernance(`0x${'22'.repeat(20)}`, { CHAIN_ID: 11155111, SEPOLIA_PROXY: `0x${'11'.repeat(20)}`, SEPOLIA_TIMELOCK: `0x${'33'.repeat(20)}`, EXPECTED_TIMELOCK_DELAY_SECONDS: 172800 }, 'rotation-1');
+    expect(prepared.data).toMatch(/^0x/);
+    expect(prepared.scheduleBatchData).toMatch(/^0x/);
+    expect(prepared.operationId).toMatch(/^0x[0-9a-f]{64}$/);
+    expect(prepared.broadcast).toBe('DISABLED');
+    expect(() => prepareAdmissionSignerGovernance(`0x${'00'.repeat(20)}`, { CHAIN_ID: 11155111, SEPOLIA_PROXY: `0x${'11'.repeat(20)}`, SEPOLIA_TIMELOCK: `0x${'33'.repeat(20)}`, EXPECTED_TIMELOCK_DELAY_SECONDS: 172800 })).toThrow('ADMISSION_SIGNER_ADDRESS_INVALID');
   });
 
   it('fails closed when production KMS or malware provider configuration is incomplete', () => {

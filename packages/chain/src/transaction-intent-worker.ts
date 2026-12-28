@@ -52,6 +52,9 @@ export async function processTransactionIntents(db: any, approval: string, sourc
           processed++;
           continue;
         }
+        // An absent receipt is not proof that a prior broadcast failed. Do
+        // not create a second transaction with the same business intent.
+        if (recovered.status === 'UNKNOWN') throw new Error('TX_INTENT_OUTCOME_UNKNOWN_NO_RESIGN');
       }
       if (typeof intent.signed_transaction === 'string' && intent.status !== 'PENDING') {
         const result = await broadcastSignedRelayerTransaction(intent.signed_transaction, approval, source);

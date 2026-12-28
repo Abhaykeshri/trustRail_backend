@@ -22,6 +22,10 @@ export class PersistentIndexer {
       const eventName = String(decoded.eventName);
       const orderId = typeof decoded.args === 'object' && decoded.args && 'orderId' in decoded.args ? String(decoded.args.orderId) : undefined;
       const inserted = await repo.insertEventAndReconcile({ chainId: this.chainId, profile: this.profile, blockNumber: log.blockNumber as bigint, blockHash: log.blockHash ?? block.hash, transactionHash: log.transactionHash, logIndex: log.logIndex, eventName, payload: jsonSafe(decoded.args ?? {}) as Record<string, unknown>, orderId, canonical: true, finalized: log.blockNumber <= finalized } as any);
+      if (inserted && eventName === 'AdmissionUpdated') {
+        const args = decoded.args as any;
+        await repo.reconcileAdmission(String(args.wallet), Boolean(args.approved), BigInt(args.epoch), BigInt(log.blockNumber));
+      }
       if (inserted) events++;
     }
     const endBlock = await this.client.getBlock({ blockNumber: finalized }); await repo.saveCheckpoint({ chainId: this.chainId, profile: this.profile, blockNumber: finalized, blockHash: endBlock.hash, parentHash: endBlock.parentHash, scanCursor: finalized, finalized: true }); return { fromBlock: from, toBlock: finalized, events, reorg };

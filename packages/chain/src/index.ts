@@ -10,5 +10,7 @@ export { PersistentIndexer, createPersistentIndexer } from './persistent-indexer
 export { DisabledEscrowWriter, ViemEscrowReadAdapter } from './escrow-adapter';
 export { EncryptedKeystoreSigner, verifyAdmissionSigner, signAdmissionPermit, trustRailEip712Domain, prepareAuthorizedRelayerTransaction, executeAuthorizedRelayerTransaction, signAuthorizedRelayerTransaction, broadcastSignedRelayerTransaction, verifyRelayerReceipt, type SignerRole, type SignerVerification } from './keystore-signer';
 export { encodeIntentCalldata, processTransactionIntents, normalizedTxHashes } from './transaction-intent-worker';
-export { prepareFeeGovernance } from './fee-governance';
+export { prepareFeeGovernance, prepareAdmissionSignerGovernance } from './fee-governance';
+export { readAdmissionChainConfig, verifyAdmissionConfiguration, TRUSTRAIL_STORAGE_LOCATION } from './admission-config';
+export { prepareAdmissionUpdate } from './keystore-signer';
 export { getAddress, type Address };
