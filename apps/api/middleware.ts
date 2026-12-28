@@ -1,0 +1,3 @@
+import { NextResponse, type NextRequest } from 'next/server';
+export function middleware(req: NextRequest) { const response = NextResponse.next(); response.headers.set('x-content-type-options','nosniff'); response.headers.set('x-frame-options','DENY'); response.headers.set('referrer-policy','no-referrer'); response.headers.set('permissions-policy','camera=(), microphone=(), geolocation=()'); if (req.method !== 'GET' && req.method !== 'HEAD' && req.headers.get('origin') && req.headers.get('origin') !== req.nextUrl.origin) return NextResponse.json({ code: 'CSRF_ORIGIN_REJECTED', message: 'Origin is not allowed' }, { status: 403 }); return response; }
+export const config = { matcher: ['/api/:path*'] };

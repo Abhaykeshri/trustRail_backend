@@ -1,0 +1,4 @@
+{
+  "compilerOptions": { "target": "ES2022", "module": "ESNext", "moduleResolution": "Bundler", "jsx": "preserve", "resolveJsonModule": true, "strict": true, "esModuleInterop": true, "skipLibCheck": true, "noEmit": true, "baseUrl": ".", "paths": { "@trustrail/config": ["packages/config/src/index.ts"], "@trustrail/chain": ["packages/chain/src/index.ts"], "@trustrail/db": ["packages/db/src/index.ts"], "@trustrail/events": ["packages/events/src/index.ts"], "@trustrail/auth": ["packages/auth/src/authorize.ts"], "@trustrail/auth/*": ["packages/auth/src/*"], "@trustrail/identity/*": ["packages/identity/src/*"], "@trustrail/messaging/*": ["packages/messaging/src/*"], "@trustrail/operations/*": ["packages/operations/src/*"], "@trustrail/infrastructure/*": ["packages/infrastructure/src/*"], "@trustrail/observability": ["packages/observability/src/index.ts"] } },
+  "include": ["apps/**/*.ts", "apps/**/*.tsx", "packages/**/*.ts", "scripts/**/*.ts", "tests/**/*.ts"]
+}

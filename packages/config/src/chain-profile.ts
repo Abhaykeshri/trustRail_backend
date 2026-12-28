@@ -1,0 +1,4 @@
+import { getAddress, type Address } from 'viem';
+import type { Environment } from './env';
+export type ChainProfile = { chainId: number; profile: string; proxy: Address; implementation: Address; safe: Address; timelock: Address; assets: { usdt: Address; usdc: Address }; confirmations: number; startBlock?: bigint };
+export function buildChainProfile(env: Environment): ChainProfile { return { chainId: env.CHAIN_ID, profile: env.CHAIN_PROFILE, proxy: getAddress(env.SEPOLIA_PROXY), implementation: getAddress(env.SEPOLIA_IMPLEMENTATION), safe: getAddress(env.SEPOLIA_MULTISIG), timelock: getAddress(env.SEPOLIA_TIMELOCK), assets: { usdt: getAddress(env.SEPOLIA_USDT), usdc: getAddress(env.SEPOLIA_USDC) }, confirmations: env.CHAIN_CONFIRMATIONS, startBlock: env.CHAIN_START_BLOCK ? BigInt(env.CHAIN_START_BLOCK) : undefined }; }

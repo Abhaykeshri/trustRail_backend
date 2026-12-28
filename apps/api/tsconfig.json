@@ -1,0 +1,44 @@
+{
+  "compilerOptions": {
+    "target": "ES2020",
+    "lib": [
+      "dom",
+      "dom.iterable",
+      "esnext"
+    ],
+    "allowJs": true,
+    "skipLibCheck": true,
+    "strict": false,
+    "noEmit": true,
+    "incremental": true,
+    "module": "esnext",
+    "esModuleInterop": true,
+    "moduleResolution": "node",
+    "baseUrl": "../..",
+    "paths": {
+      "@trustrail/config": ["packages/config/src/index.ts"],
+      "@trustrail/chain": ["packages/chain/src/index.ts"],
+      "@trustrail/observability": ["packages/observability/src/index.ts"],
+      "@trustrail/auth/*": ["packages/auth/src/*"],
+      "@trustrail/db": ["packages/db/src/index.ts"],
+      "@trustrail/identity/*": ["packages/identity/src/*"]
+    },
+    "resolveJsonModule": true,
+    "isolatedModules": true,
+    "jsx": "preserve",
+    "plugins": [
+      {
+        "name": "next"
+      }
+    ]
+  },
+  "include": [
+    "next-env.d.ts",
+    ".next/types/**/*.ts",
+    "**/*.ts",
+    "**/*.tsx"
+  ],
+  "exclude": [
+    "node_modules"
+  ]
+}

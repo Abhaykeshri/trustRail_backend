@@ -1,0 +1,1 @@
+CREATE UNIQUE INDEX "one_active_kyc_case_per_user" ON "kyc_cases" USING btree ("user_id") WHERE "kyc_cases"."status" <> 'REJECTED';

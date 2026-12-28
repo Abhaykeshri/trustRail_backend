@@ -1,0 +1,27 @@
+services:
+  - type: web
+    name: trustrail-api
+    runtime: node
+    buildCommand: corepack enable && pnpm install --frozen-lockfile && pnpm build:api
+    startCommand: pnpm start:api
+    healthCheckPath: /api/health/ready
+    autoDeploy: false
+  - type: worker
+    name: trustrail-worker
+    runtime: node
+    buildCommand: corepack enable && pnpm install --frozen-lockfile && pnpm build:worker
+    startCommand: pnpm start:worker
+    autoDeploy: false
+  - type: worker
+    name: trustrail-indexer
+    runtime: node
+    buildCommand: corepack enable && pnpm install --frozen-lockfile && pnpm build:indexer
+    startCommand: pnpm start:indexer
+    autoDeploy: false
+  - type: cron
+    name: trustrail-migrations
+    runtime: node
+    schedule: "0 3 * * *"
+    buildCommand: corepack enable && pnpm install --frozen-lockfile && pnpm build:migrate
+    startCommand: pnpm db:migrate
+    autoDeploy: false

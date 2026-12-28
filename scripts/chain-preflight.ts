@@ -1,0 +1,1 @@
+import { preflight } from '@trustrail/chain'; const result = await preflight(); console.log(JSON.stringify({ ...result, head: result.head.toString() }, null, 2)); if (!result.ok) process.exitCode = 1;

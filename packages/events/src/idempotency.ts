@@ -1,0 +1,5 @@
+import { createHash } from 'node:crypto';
+export function bodyHash(body: unknown) { return createHash('sha256').update(JSON.stringify(body)).digest('hex'); }
+export type IdempotencyRecord = { key: string; hash: string; result?: unknown; expiresAt: number };
+export class MemoryIdempotencyStore { private records = new Map<string, IdempotencyRecord>(); run<T>(actor: string, operation: string, key: string, body: unknown, action: () => T, now = Date.now()): T { const id = `${actor}:${operation}:${key}`; const hash = bodyHash(body); const existing = this.records.get(id); if (existing && existing.expiresAt > now) { if (existing.hash !== hash) throw new Error('IDEMPOTENCY_BODY_MISMATCH'); return existing.result as T; } const result = action(); this.records.set(id, { key: id, hash, result, expiresAt: now + 86_400_000 }); return result; } }
+export class InboxDeduplicator { private seen = new Set<string>(); accept(consumer: string, eventId: string) { const key = `${consumer}:${eventId}`; if (this.seen.has(key)) return false; this.seen.add(key); return true; } }

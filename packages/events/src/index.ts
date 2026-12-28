@@ -1,0 +1,8 @@
+import { Kafka, type Producer, type Consumer } from 'kafkajs'; import { loadEnvironment } from '@trustrail/config';
+export * from './consumer';
+export * from './runtime';
+export type DomainEvent = { eventId: string; eventType: string; aggregateId?: string; occurredAt: string; payload: Record<string, unknown> };
+export function createKafka() { const e = loadEnvironment(); if (!e.KAFKA_BROKERS) throw new Error('KAFKA_BROKERS is required'); const sasl = e.KAFKA_SASL_USERNAME ? e.KAFKA_SASL_MECHANISM === 'scram-sha-256' ? { mechanism: 'scram-sha-256' as const, username: e.KAFKA_SASL_USERNAME, password: e.KAFKA_SASL_PASSWORD } : e.KAFKA_SASL_MECHANISM === 'scram-sha-512' ? { mechanism: 'scram-sha-512' as const, username: e.KAFKA_SASL_USERNAME, password: e.KAFKA_SASL_PASSWORD } : { mechanism: 'plain' as const, username: e.KAFKA_SASL_USERNAME, password: e.KAFKA_SASL_PASSWORD } : undefined; return new Kafka({ clientId: e.KAFKA_CLIENT_ID, brokers: e.KAFKA_BROKERS.split(',').map((v: string) => v.trim()), ssl: e.KAFKA_SECURITY_PROTOCOL.includes('SSL') ? { rejectUnauthorized: true, ...(e.KAFKA_TLS_CA ? { ca: [e.KAFKA_TLS_CA] } : {}) } : false, sasl }); }
+export async function publish(producer: Producer, topic: string, event: DomainEvent) { await producer.send({ topic, messages: [{ key: event.aggregateId || event.eventId, value: JSON.stringify(event), headers: { 'content-type': 'application/json' } }] }); }
+export async function connectProducer(): Promise<Producer> { const p = createKafka().producer(); await p.connect(); return p; }
+export async function connectConsumer(groupId: string): Promise<Consumer> { const c = createKafka().consumer({ groupId }); await c.connect(); return c; }

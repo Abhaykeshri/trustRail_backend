@@ -1,0 +1,14 @@
+node_modules/
+.next/
+dist/
+.env
+.env.*
+!.env.example
+secrets/
+*.keystore.json
+*-sepolia.json
+coverage/
+technical-paper.txt
+contract-source-*/
+drizzle/meta/*
+!drizzle/meta/.gitkeep

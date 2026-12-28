@@ -1,0 +1,20 @@
+import { decodeEventLog, type PublicClient } from 'viem';
+import { createChainClient, escrowAbi } from './index';
+import { ChainRepository } from '@trustrail/db';
+
+const jsonSafe = (value: unknown): unknown => typeof value === 'bigint' ? value.toString() : Array.isArray(value) ? value.map(jsonSafe) : value && typeof value === 'object' ? Object.fromEntries(Object.entries(value).map(([key, item]) => [key, jsonSafe(item)])) : value;
+
+export type IndexerRun = { fromBlock: bigint; toBlock: bigint; events: number; reorg: boolean };
+export class PersistentIndexer {
+  constructor(private readonly db: any, private readonly client: PublicClient, private readonly chainId: number, private readonly profile: string, private readonly proxy: `0x${string}`, private readonly confirmations: number, private readonly startBlock?: bigint) {}
+  async scanOnce(fromOverride?: bigint): Promise<IndexerRun> {
+    const repo = new ChainRepository(this.db); const head = await this.client.getBlockNumber(); const finalized = head - BigInt(this.confirmations); if (finalized < 0n) return { fromBlock: head, toBlock: finalized, events: 0, reorg: false };
+    const checkpoint = await repo.checkpoint(this.chainId, this.profile); let from = fromOverride ?? (checkpoint ? checkpoint.scanCursor + 1n : this.startBlock ?? finalized); let reorg = false;
+    if (checkpoint) { const block = await this.client.getBlock({ blockNumber: checkpoint.blockNumber }); if (block.hash.toLowerCase() !== checkpoint.blockHash.toLowerCase()) { reorg = true; await repo.markNonCanonical(this.chainId, this.profile, checkpoint.blockNumber); from = checkpoint.blockNumber; } }
+    if (from > finalized) return { fromBlock: from, toBlock: finalized, events: 0, reorg };
+    const logs = await this.client.getLogs({ address: this.proxy, fromBlock: from, toBlock: finalized }); let events = 0;
+    for (const rawLog of logs) { const log = rawLog as any; try { if (log.blockNumber === null || log.blockHash === null || log.transactionHash === null || log.logIndex === null) continue; const decoded: any = decodeEventLog({ abi: escrowAbi as any, data: log.data, topics: log.topics }); const block = await this.client.getBlock({ blockNumber: log.blockNumber }); const eventName = String(decoded.eventName); const orderId = typeof decoded.args === 'object' && decoded.args && 'orderId' in decoded.args ? String(decoded.args.orderId) : undefined; const inserted = await repo.insertEvent({ chainId: this.chainId, profile: this.profile, blockNumber: log.blockNumber as bigint, blockHash: log.blockHash ?? block.hash, transactionHash: log.transactionHash, logIndex: log.logIndex, eventName, payload: jsonSafe(decoded.args ?? {}) as Record<string, unknown>, orderId, canonical: true, finalized: log.blockNumber <= finalized }); if (inserted && orderId) await repo.reconcileOrder(orderId, eventName); events++; } catch { /* Unknown proxy logs remain outside the indexed event allowlist. */ } }
+    const endBlock = await this.client.getBlock({ blockNumber: finalized }); await repo.saveCheckpoint({ chainId: this.chainId, profile: this.profile, blockNumber: finalized, blockHash: endBlock.hash, parentHash: endBlock.parentHash, scanCursor: finalized, finalized: true }); return { fromBlock: from, toBlock: finalized, events, reorg };
+  }
+}
+export function createPersistentIndexer(db: any) { const { client, profile } = createChainClient(); return new PersistentIndexer(db, client, profile.chainId, profile.profile, profile.proxy, profile.confirmations, profile.startBlock); }

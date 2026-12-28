@@ -1,0 +1,3 @@
+import { drizzle } from 'drizzle-orm/node-postgres'; import pg from 'pg'; import { loadEnvironment, postgresSsl, withoutSslQueryOptions } from '@trustrail/config'; import { schema } from './schema';
+export { schema }; export * from './schema'; export * from './repositories';
+export function createDatabase() { const env = loadEnvironment(); if (!env.DATABASE_URL) throw new Error('DATABASE_URL is required for database access'); const explicitSsl = Boolean(env.DATABASE_SSL_CA); const pool = new pg.Pool({ connectionString: explicitSsl ? withoutSslQueryOptions(env.DATABASE_URL) : env.DATABASE_URL, max: env.DB_POOL_MAX, maxUses: 10000, ...(explicitSsl ? { ssl: postgresSsl(env.DATABASE_SSL_CA) } : {}) }); return { db: drizzle(pool, { schema }), pool }; }
