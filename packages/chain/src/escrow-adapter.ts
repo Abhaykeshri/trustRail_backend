@@ -7,10 +7,10 @@ export interface EscrowWriteAdapter { lock(input: unknown): Promise<{ intentId: 
 export class ViemEscrowReadAdapter implements EscrowReadAdapter {
   constructor(private readonly client: PublicClient, private readonly proxy: Address) {}
   async getOrder(orderId: `0x${string}`): Promise<ChainOrder> {
-    const value = await this.client.readContract({ address: this.proxy, abi: escrowAbi as any, functionName: 'getOrder', args: [orderId] }) as any;
+    const value = await this.client.readContract({ address: this.proxy, abi: escrowAbi as any, functionName: 'getOrder', args: [orderId] } as any) as any;
     return { orderId, buyer: value.buyer, seller: value.seller, asset: value.asset, netRaw: value.netAmount, grossRaw: value.grossAmount, deadline: value.deadline, state: String(value.state) };
   }
-  async getBalance(wallet: Address, asset: Address) { const value = await this.client.readContract({ address: this.proxy, abi: escrowAbi as any, functionName: 'getBalance', args: [wallet, asset] }) as any; return { available: value[0], reserved: value[1] }; }
+  async getBalance(wallet: Address, asset: Address) { const value = await this.client.readContract({ address: this.proxy, abi: escrowAbi as any, functionName: 'getBalance', args: [wallet, asset] } as any) as any; return { available: value[0], reserved: value[1] }; }
   async getAdmission(_wallet: Address): Promise<{ approved: boolean; epoch: bigint }> { throw new Error('ADMISSION_READ_NOT_EXPOSED_BY_VERIFIED_ABI'); }
 }
 export class DisabledEscrowWriter implements EscrowWriteAdapter { private disabled(): never { throw new Error('CHAIN_BROADCAST_DISABLED'); } lock(): never { return this.disabled(); } markPayment(): never { return this.disabled(); } release(): never { return this.disabled(); } cancel(): never { return this.disabled(); } openDispute(): never { return this.disabled(); } }

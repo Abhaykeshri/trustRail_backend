@@ -1714,7 +1714,7 @@
     },
     "/v1/orders/{id}/{action}": {
       "post": {
-        "description": "Order action guarded by role, ownership, expectedVersion and state machine.",
+        "description": "Order action guarded by role, ownership, expectedVersion and state machine. Lock/release carry exact EscrowManager ABI arguments and participant signatures; mark-paid/cancel/dispute return USER_SIGNED intents and are never relayed by the backend.",
         "parameters": [
           {
             "in": "header",
@@ -1763,9 +1763,42 @@
                     "type": "integer",
                     "minimum": 1
                   },
-                  "evidenceId": {
+                  "claimNonce": {
+                    "type": "string"
+                  },
+                  "authorizationNonce": {
+                    "type": "string"
+                  },
+                  "validUntil": {
+                    "type": "string"
+                  },
+                  "sellerSignature": {
+                    "type": "string"
+                  },
+                  "evidenceCommitment": {
                     "type": "string",
-                    "format": "uuid"
+                    "pattern": "^0x[0-9a-fA-F]{64}$"
+                  },
+                  "quote": {
+                    "type": "object"
+                  },
+                  "buyerPermit": {
+                    "type": "object"
+                  },
+                  "sellerPermit": {
+                    "type": "object"
+                  },
+                  "buyerPermitSignature": {
+                    "type": "string"
+                  },
+                  "sellerPermitSignature": {
+                    "type": "string"
+                  },
+                  "buyerSignature": {
+                    "type": "string"
+                  },
+                  "sellerSignatureForLock": {
+                    "type": "string"
                   }
                 },
                 "required": [
@@ -1777,7 +1810,7 @@
         },
         "responses": {
           "200": {
-            "description": "Order action guarded by role, ownership, expectedVersion and state machine.",
+            "description": "Order action guarded by role, ownership, expectedVersion and state machine. Lock/release carry exact EscrowManager ABI arguments and participant signatures; mark-paid/cancel/dispute return USER_SIGNED intents and are never relayed by the backend.",
             "content": {
               "application/json": {
                 "schema": {
@@ -1787,7 +1820,7 @@
             }
           },
           "201": {
-            "description": "Order action guarded by role, ownership, expectedVersion and state machine.",
+            "description": "Order action guarded by role, ownership, expectedVersion and state machine. Lock/release carry exact EscrowManager ABI arguments and participant signatures; mark-paid/cancel/dispute return USER_SIGNED intents and are never relayed by the backend.",
             "content": {
               "application/json": {
                 "schema": {
@@ -1797,7 +1830,7 @@
             }
           },
           "202": {
-            "description": "Order action guarded by role, ownership, expectedVersion and state machine.",
+            "description": "Order action guarded by role, ownership, expectedVersion and state machine. Lock/release carry exact EscrowManager ABI arguments and participant signatures; mark-paid/cancel/dispute return USER_SIGNED intents and are never relayed by the backend.",
             "content": {
               "application/json": {
                 "schema": {
@@ -2120,7 +2153,7 @@
     },
     "/v1/wallet/deposit/intent": {
       "post": {
-        "description": "Create a user-controlled unsigned deposit intent; no signing or broadcast occurs.",
+        "description": "Create a user-controlled unsigned ERC-20 deposit intent with exact EscrowManager deposit(asset,amount) calldata. Native ETH is rejected because the deployed ABI is non-payable.",
         "parameters": [
           {
             "in": "header",
@@ -2149,8 +2182,7 @@
                     "type": "string",
                     "enum": [
                       "USDT",
-                      "USDC",
-                      "ETH"
+                      "USDC"
                     ]
                   },
                   "amountRaw": {
@@ -2168,7 +2200,7 @@
         },
         "responses": {
           "200": {
-            "description": "Create a user-controlled unsigned deposit intent; no signing or broadcast occurs.",
+            "description": "Create a user-controlled unsigned ERC-20 deposit intent with exact EscrowManager deposit(asset,amount) calldata. Native ETH is rejected because the deployed ABI is non-payable.",
             "content": {
               "application/json": {
                 "schema": {
@@ -2178,7 +2210,7 @@
             }
           },
           "201": {
-            "description": "Create a user-controlled unsigned deposit intent; no signing or broadcast occurs.",
+            "description": "Create a user-controlled unsigned ERC-20 deposit intent with exact EscrowManager deposit(asset,amount) calldata. Native ETH is rejected because the deployed ABI is non-payable.",
             "content": {
               "application/json": {
                 "schema": {
@@ -2188,7 +2220,7 @@
             }
           },
           "202": {
-            "description": "Create a user-controlled unsigned deposit intent; no signing or broadcast occurs.",
+            "description": "Create a user-controlled unsigned ERC-20 deposit intent with exact EscrowManager deposit(asset,amount) calldata. Native ETH is rejected because the deployed ABI is non-payable.",
             "content": {
               "application/json": {
                 "schema": {
@@ -2226,7 +2258,7 @@
     },
     "/v1/wallet/withdraw/intent": {
       "post": {
-        "description": "Create a user-controlled unsigned withdrawal intent; no signing or broadcast occurs.",
+        "description": "Create a user-controlled unsigned ERC-20 withdrawal intent with exact EscrowManager withdraw(asset,amount,recipient) calldata. Native ETH is rejected because the deployed ABI is non-payable.",
         "parameters": [
           {
             "in": "header",
@@ -2255,8 +2287,7 @@
                     "type": "string",
                     "enum": [
                       "USDT",
-                      "USDC",
-                      "ETH"
+                      "USDC"
                     ]
                   },
                   "amountRaw": {
@@ -2279,7 +2310,7 @@
         },
         "responses": {
           "200": {
-            "description": "Create a user-controlled unsigned withdrawal intent; no signing or broadcast occurs.",
+            "description": "Create a user-controlled unsigned ERC-20 withdrawal intent with exact EscrowManager withdraw(asset,amount,recipient) calldata. Native ETH is rejected because the deployed ABI is non-payable.",
             "content": {
               "application/json": {
                 "schema": {
@@ -2289,7 +2320,7 @@
             }
           },
           "201": {
-            "description": "Create a user-controlled unsigned withdrawal intent; no signing or broadcast occurs.",
+            "description": "Create a user-controlled unsigned ERC-20 withdrawal intent with exact EscrowManager withdraw(asset,amount,recipient) calldata. Native ETH is rejected because the deployed ABI is non-payable.",
             "content": {
               "application/json": {
                 "schema": {
@@ -2299,7 +2330,7 @@
             }
           },
           "202": {
-            "description": "Create a user-controlled unsigned withdrawal intent; no signing or broadcast occurs.",
+            "description": "Create a user-controlled unsigned ERC-20 withdrawal intent with exact EscrowManager withdraw(asset,amount,recipient) calldata. Native ETH is rejected because the deployed ABI is non-payable.",
             "content": {
               "application/json": {
                 "schema": {
@@ -2780,7 +2811,7 @@
     },
     "/v1/cases/{id}/approve": {
       "post": {
-        "description": "Reviewer/admin dual approval. Two distinct approvals create a release or refund intent; payment-marked refunds remain MANUAL_REVIEW and are never automatic.",
+        "description": "Reviewer/admin dual approval. Two distinct approvals create an exact resolveDispute intent only after contract-compatible typed-signature verification is configured; payment-marked refunds remain MANUAL_REVIEW and are never automatic.",
         "parameters": [
           {
             "in": "header",
@@ -2814,6 +2845,9 @@
                     "type": "integer",
                     "minimum": 0
                   },
+                  "approvalNonce": {
+                    "type": "string"
+                  },
                   "releaseToBuyer": {
                     "type": "boolean"
                   },
@@ -2827,12 +2861,12 @@
                   },
                   "signatureRef": {
                     "type": "string",
-                    "minLength": 8,
-                    "maxLength": 255
+                    "pattern": "^0x[0-9a-fA-F]{130}$"
                   }
                 },
                 "required": [
                   "expectedVersion",
+                  "approvalNonce",
                   "releaseToBuyer",
                   "signerWallet",
                   "decisionDigest",
@@ -2844,7 +2878,7 @@
         },
         "responses": {
           "200": {
-            "description": "Reviewer/admin dual approval. Two distinct approvals create a release or refund intent; payment-marked refunds remain MANUAL_REVIEW and are never automatic.",
+            "description": "Reviewer/admin dual approval. Two distinct approvals create an exact resolveDispute intent only after contract-compatible typed-signature verification is configured; payment-marked refunds remain MANUAL_REVIEW and are never automatic.",
             "content": {
               "application/json": {
                 "schema": {
@@ -2854,7 +2888,7 @@
             }
           },
           "201": {
-            "description": "Reviewer/admin dual approval. Two distinct approvals create a release or refund intent; payment-marked refunds remain MANUAL_REVIEW and are never automatic.",
+            "description": "Reviewer/admin dual approval. Two distinct approvals create an exact resolveDispute intent only after contract-compatible typed-signature verification is configured; payment-marked refunds remain MANUAL_REVIEW and are never automatic.",
             "content": {
               "application/json": {
                 "schema": {
@@ -2864,7 +2898,7 @@
             }
           },
           "202": {
-            "description": "Reviewer/admin dual approval. Two distinct approvals create a release or refund intent; payment-marked refunds remain MANUAL_REVIEW and are never automatic.",
+            "description": "Reviewer/admin dual approval. Two distinct approvals create an exact resolveDispute intent only after contract-compatible typed-signature verification is configured; payment-marked refunds remain MANUAL_REVIEW and are never automatic.",
             "content": {
               "application/json": {
                 "schema": {
@@ -3512,7 +3546,7 @@
     },
     "/v1/sessions": {
       "get": {
-        "description": "Authentication: Privy bearer token. Authorization is enforced server-side from the token subject and PostgreSQL user record. Privy session management is exposed only when the installed provider SDK supports it; this deployment reports an explicit unsupported capability otherwise.",
+        "description": "Authentication: Privy bearer token. Authorization is enforced server-side from the token subject and PostgreSQL user record. Individual active-session listing is not exposed by Privy's documented API.",
         "responses": {
           "400": {
             "$ref": "#/components/responses/BadRequest"
@@ -3543,7 +3577,7 @@
     },
     "/v1/session/revoke": {
       "post": {
-        "description": "Revoke a Privy session only when supported by the provider adapter; no local false-success is returned.",
+        "description": "Revoke all active Privy sessions for the authenticated user using Privy’s documented server API.",
         "parameters": [
           {
             "in": "header",
@@ -3558,7 +3592,7 @@
         ],
         "responses": {
           "200": {
-            "description": "Revoke a Privy session only when supported by the provider adapter; no local false-success is returned.",
+            "description": "Revoke all active Privy sessions for the authenticated user using Privy’s documented server API.",
             "content": {
               "application/json": {
                 "schema": {
@@ -3568,7 +3602,7 @@
             }
           },
           "201": {
-            "description": "Revoke a Privy session only when supported by the provider adapter; no local false-success is returned.",
+            "description": "Revoke all active Privy sessions for the authenticated user using Privy’s documented server API.",
             "content": {
               "application/json": {
                 "schema": {
@@ -3578,7 +3612,7 @@
             }
           },
           "202": {
-            "description": "Revoke a Privy session only when supported by the provider adapter; no local false-success is returned.",
+            "description": "Revoke all active Privy sessions for the authenticated user using Privy’s documented server API.",
             "content": {
               "application/json": {
                 "schema": {

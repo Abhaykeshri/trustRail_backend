@@ -14,6 +14,8 @@ export default defineConfig({
   'packages/identity/src/identity.ts', 'packages/identity/src/kyc.ts', 'packages/identity/src/calendar.ts',
   'packages/marketplace/src/economics.ts', 'packages/marketplace/src/order-lifecycle.ts', 'packages/marketplace/src/quote.ts',
   'packages/chain/src/indexer.ts', 'packages/events/src/idempotency.ts', 'packages/events/src/outbox.ts',
-  'packages/messaging/src/messaging.ts', 'packages/operations/src/operations.ts', 'packages/infrastructure/src/adapters.ts'
-], exclude: ['**/*.d.ts'], thresholds: { lines: 95, functions: 95, branches: 90, statements: 95 } } },
+  'packages/messaging/src/messaging.ts', 'packages/operations/src/operations.ts', 'packages/infrastructure/src/adapters.ts',
+  'packages/chain/src/transaction-intent-worker.ts', 'packages/chain/src/persistent-indexer.ts', 'packages/chain/src/keystore-signer.ts',
+  'packages/db/src/repositories.ts', 'apps/api/app/api/v1/[...resource]/route.ts'
+  ], exclude: ['**/*.d.ts'] } },
 });

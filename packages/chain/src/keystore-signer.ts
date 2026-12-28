@@ -1,6 +1,6 @@
 import { readFile } from 'node:fs/promises';
 import { isAbsolute, resolve } from 'node:path';
-import { Contract, Interface, JsonRpcProvider, Wallet, type HDNodeWallet, type TransactionRequest } from 'ethers';
+import { Contract, Interface, JsonRpcProvider, Transaction, Wallet, keccak256, type HDNodeWallet, type TransactionRequest } from 'ethers';
 import { loadEnvironment, type Environment } from '@trustrail/config';
 import { escrowAbi } from './index';
 
@@ -9,7 +9,10 @@ const ROLE_CONFIG: Record<'ADMISSION' | 'RELAYER', { reference: 'ADMISSION_SIGNE
   ADMISSION: { reference: 'ADMISSION_SIGNER_REF', password: 'ADMISSION_SIGNER_PASSWORD', privateKey: 'ADMISSION_PRIVATE_KEY' },
   RELAYER: { reference: 'RELAYER_SIGNER_REF', password: 'RELAYER_SIGNER_PASSWORD', privateKey: 'RELAYER_PRIVATE_KEY' }
 };
-const RELAYER_FUNCTIONS = new Set(['lockOrder', 'markPaymentSent', 'cancelUnpaid', 'expireOrder', 'raiseDispute', 'releaseOrder', 'resolveDispute']);
+// These functions are callable by the relayer only where the contract uses
+// participant signatures or a role check. Participant-caller functions stay
+// user-signed and are never accepted by the automated relayer.
+const RELAYER_FUNCTIONS = new Set(['lockOrder', 'expireOrder', 'releaseOrder', 'resolveDispute']);
 const GOVERNANCE_ROLE_NAMES = ['DEFAULT_ADMIN_ROLE', 'GUARDIAN_ROLE', 'DISPUTE_ROLE', 'UPGRADER_ROLE'] as const;
 const SAFE_ABI = ['function getOwners() view returns (address[])'];
 const EIP712_TYPES = {
@@ -121,6 +124,11 @@ export async function prepareAuthorizedRelayerTransaction(functionName: string, 
   const iface = new Interface(escrowAbi as any); let data: string;
   try { data = iface.encodeFunctionData(functionName, [...args]); } catch { throw new Error('RELAYER_ARGUMENTS_INVALID'); }
   const requestHash = (await import('node:crypto')).createHash('sha256').update(`${env.SEPOLIA_PROXY}:${functionName}:${data}`).digest('hex');
+  if (functionName === 'resolveDispute') {
+    const contract = interfaceContract(env.SEPOLIA_PROXY, signer.provider);
+    const role = await contract.DISPUTE_ROLE();
+    if (!await contract.hasRole(role, await signer.address())) throw new Error('RELAYER_DISPUTE_ROLE_NOT_GRANTED');
+  }
   const previous = preparedByKey.get(idempotencyKey); if (previous) { if (previous.requestHash !== requestHash) throw new Error('RELAYER_IDEMPOTENCY_BODY_MISMATCH'); return previous; }
   const to = env.SEPOLIA_PROXY; const from = await signer.address(); const call = { to, data, value: 0n, from };
   try { await signer.provider.call(call); } catch { throw new Error('RELAYER_SIMULATION_REVERTED'); }
@@ -163,4 +171,51 @@ export async function executeAuthorizedRelayerTransaction(prepared: PreparedRela
   if (maxFee > maxAllowed || priority > maxAllowed) throw new Error('RELAYER_MAX_FEE_EXCEEDED');
   const tx = await signer.wallet.sendTransaction({ to: prepared.to, data: prepared.data, value: BigInt(prepared.value), nonce: prepared.nonce, gasLimit: BigInt(prepared.gasLimit), maxFeePerGas: maxFee, maxPriorityFeePerGas: priority, chainId: SEPOLIA_CHAIN_ID });
   return { hash: tx.hash, receipt: await tx.wait(env.CHAIN_CONFIRMATIONS) };
+}
+
+/** Signs the exact prepared transaction without submitting it. The caller must
+ * persist the returned hash before crossing the explicit broadcast boundary. */
+export async function signAuthorizedRelayerTransaction(prepared: PreparedRelayerTransaction, approval: string, source: NodeJS.ProcessEnv = process.env) {
+  const env = loadEnvironment(source); assertSepolia(env, true);
+  if (!env.CHAIN_BROADCAST_APPROVAL || approval !== env.CHAIN_BROADCAST_APPROVAL) throw new Error('CHAIN_BROADCAST_APPROVAL_REQUIRED');
+  const signer = await EncryptedKeystoreSigner.load('RELAYER', source);
+  if (prepared.to.toLowerCase() !== env.SEPOLIA_PROXY.toLowerCase() || !RELAYER_FUNCTIONS.has(prepared.functionName)) throw new Error('RELAYER_TRANSACTION_NOT_ALLOWED');
+  const address = await signer.address();
+  try { await signer.provider.call({ to: prepared.to, data: prepared.data, value: BigInt(prepared.value), from: address }); } catch { throw new Error('RELAYER_SIMULATION_REVERTED'); }
+  let estimated: bigint;
+  try { estimated = await signer.provider.estimateGas({ to: prepared.to, data: prepared.data, value: BigInt(prepared.value), from: address }); } catch { throw new Error('RELAYER_GAS_ESTIMATION_FAILED'); }
+  if (estimated > BigInt(prepared.gasLimit) || BigInt(prepared.gasLimit) > BigInt(env.RELAYER_MAX_GAS)) throw new Error('RELAYER_GAS_LIMIT_EXCEEDED');
+  const maxAllowed = BigInt(Math.round(Number(env.RELAYER_MAX_FEE_GWEI) * 1e9));
+  if (BigInt(prepared.maxFeePerGas) > maxAllowed || BigInt(prepared.maxPriorityFeePerGas) > maxAllowed) throw new Error('RELAYER_MAX_FEE_EXCEEDED');
+  const currentNonce = await signer.provider.getTransactionCount(address, 'pending');
+  if (currentNonce !== prepared.nonce) throw new Error('RELAYER_NONCE_CHANGED');
+  const rawTransaction = await signer.wallet.signTransaction({ to: prepared.to, data: prepared.data, value: BigInt(prepared.value), nonce: prepared.nonce, gasLimit: BigInt(prepared.gasLimit), maxFeePerGas: BigInt(prepared.maxFeePerGas), maxPriorityFeePerGas: BigInt(prepared.maxPriorityFeePerGas), chainId: SEPOLIA_CHAIN_ID });
+  return { rawTransaction, hash: keccak256(rawTransaction) };
+}
+
+export async function broadcastSignedRelayerTransaction(rawTransaction: string, approval: string, source: NodeJS.ProcessEnv = process.env) {
+  const env = loadEnvironment(source); assertSepolia(env, true);
+  if (!env.CHAIN_BROADCAST_APPROVAL || approval !== env.CHAIN_BROADCAST_APPROVAL) throw new Error('CHAIN_BROADCAST_APPROVAL_REQUIRED');
+  const signer = await EncryptedKeystoreSigner.load('RELAYER', source);
+  const signedTx = Transaction.from(rawTransaction);
+  const parsed = new Interface(escrowAbi as any).parseTransaction({ data: signedTx.data, value: signedTx.value });
+  if (signedTx.chainId !== BigInt(SEPOLIA_CHAIN_ID) || signedTx.to?.toLowerCase() !== env.SEPOLIA_PROXY.toLowerCase() || signedTx.value !== 0n || !parsed || !RELAYER_FUNCTIONS.has(parsed.name)) throw new Error('RELAYER_SIGNED_TRANSACTION_NOT_ALLOWED');
+  if (signedTx.gasLimit > BigInt(env.RELAYER_MAX_GAS)) throw new Error('RELAYER_GAS_LIMIT_EXCEEDED');
+  const maxAllowed = BigInt(Math.round(Number(env.RELAYER_MAX_FEE_GWEI) * 1e9));
+  if ((signedTx.maxFeePerGas ?? signedTx.gasPrice ?? 0n) > maxAllowed || (signedTx.maxPriorityFeePerGas ?? 0n) > maxAllowed) throw new Error('RELAYER_MAX_FEE_EXCEEDED');
+  if (signedTx.from?.toLowerCase() !== (await signer.address()).toLowerCase()) throw new Error('RELAYER_SIGNER_MISMATCH');
+  const tx = await signer.provider.broadcastTransaction(rawTransaction);
+  return { hash: tx.hash, receipt: await tx.wait(env.CHAIN_CONFIRMATIONS) };
+}
+
+/** Read-only recovery probe for an intent that already has a persisted hash.
+ * It deliberately does not rebroadcast or alter chain state. */
+export async function inspectRelayerTransaction(txHash: string, source: NodeJS.ProcessEnv = process.env) {
+  if (!/^0x[0-9a-fA-F]{64}$/.test(txHash)) throw new Error('RELAYER_TX_HASH_INVALID');
+  const env = loadEnvironment(source); assertSepolia(env);
+  const rpc = provider(env);
+  const receipt = await rpc.getTransactionReceipt(txHash);
+  if (receipt) return { status: receipt.status === 1 ? 'CONFIRMED' as const : 'FAILED' as const, hash: txHash, receipt };
+  const pending = await rpc.getTransaction(txHash);
+  return pending ? { status: 'PENDING' as const, hash: txHash, receipt: null } : { status: 'UNKNOWN' as const, hash: txHash, receipt: null };
 }

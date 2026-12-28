@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { createHmac } from 'node:crypto';
 import { encodeIntentCalldata } from '../packages/chain/src/transaction-intent-worker';
 import { prepareFeeGovernance } from '../packages/chain/src/fee-governance';
-import { canonicalDisputeDigest } from '../packages/db/src/repositories';
+import { canonicalDisputeDigest, disputeResolutionDigest, disputeResolutionState } from '../packages/db/src/repositories';
 import { requireDistributedStepUp } from '../packages/operations/src/operations';
 
 function totp(secret: string, now: number) {
@@ -20,12 +20,40 @@ describe('corrective security controls', () => {
     expect(() => encodeIntentCalldata('CANCEL_UNPAID', { functionName: 'setTreasury', args: [] })).toThrow('TX_INTENT_FUNCTION_NOT_ALLOWED');
   });
 
+  it('encodes deployed ABI participant and settlement flows with exact arguments', () => {
+    const orderId = `0x${'11'.repeat(32)}`;
+    const asset = `0x${'22'.repeat(20)}`;
+    expect(encodeIntentCalldata('DEPOSIT', { functionName: 'deposit', args: [asset, '100'] }).data).toMatch(/^0x/);
+    expect(encodeIntentCalldata('WITHDRAW', { functionName: 'withdraw', args: [asset, '100', `0x${'33'.repeat(20)}`] }).data).toMatch(/^0x/);
+    expect(encodeIntentCalldata('MARK_PAYMENT_SENT', { functionName: 'markPaymentSent', args: [orderId, '1'] }).data).toMatch(/^0x/);
+    expect(encodeIntentCalldata('CANCEL_UNPAID', { functionName: 'cancelUnpaid', args: [orderId] }).data).toMatch(/^0x/);
+    expect(encodeIntentCalldata('DISPUTE_RELEASE', { functionName: 'resolveDispute', args: [orderId, true, `0x${'44'.repeat(32)}`, `0x${'55'.repeat(32)}`, '0', [`0x${'66'.repeat(65)}`, `0x${'77'.repeat(65)}`]] }).data).toMatch(/^0x/);
+  });
+
   it('binds dispute decisions to case, order, version, decision and order version', () => {
     const first = canonicalDisputeDigest('case-1', 'order-1', 2, true, 9);
     expect(first).toMatch(/^0x[0-9a-f]{64}$/);
     expect(canonicalDisputeDigest('case-1', 'order-1', 2, true, 9)).toBe(first);
     expect(canonicalDisputeDigest('case-1', 'order-1', 2, false, 9)).not.toBe(first);
     expect(canonicalDisputeDigest('case-1', 'order-1', 3, true, 9)).not.toBe(first);
+  });
+
+  it('reconciles the deployed DisputeResolved field name', () => {
+    expect(disputeResolutionState({ releasedToBuyer: true })).toBe('RELEASED');
+    expect(disputeResolutionState({ releasedToBuyer: false })).toBe('REFUNDED');
+    expect(disputeResolutionState({ releaseToBuyer: true })).toBe('REFUNDED');
+  });
+
+  it('matches the Solidity DisputeResolution EIP-712 digest', async () => {
+    const { Wallet, recoverAddress } = await import('ethers');
+    const wallet = new Wallet(`0x${'11'.repeat(32)}`);
+    const input = { orderId: `0x${'22'.repeat(32)}`, releaseToBuyer: true, caseId: `0x${'33'.repeat(32)}`, evidenceCommitment: `0x${'44'.repeat(32)}`, nonce: 7 };
+    const domain = { name: 'TrustRail', version: '1', chainId: 11155111, verifyingContract: `0x${'55'.repeat(20)}`, salt: `0x${'00'.repeat(32)}` };
+    const types = { DisputeResolution: [{ name: 'orderId', type: 'bytes32' }, { name: 'releaseToBuyer', type: 'bool' }, { name: 'caseId', type: 'bytes32' }, { name: 'evidenceCommitment', type: 'bytes32' }, { name: 'nonce', type: 'uint256' }] };
+    const signature = await wallet.signTypedData(domain, types, input);
+    const digest = disputeResolutionDigest(input, 11155111, domain.verifyingContract);
+    expect(recoverAddress(digest, signature)).toBe(wallet.address);
+    expect(disputeResolutionDigest({ ...input, nonce: 8 }, 11155111, domain.verifyingContract)).not.toBe(digest);
   });
 
   it('fails closed when distributed MFA storage is unavailable', async () => {
