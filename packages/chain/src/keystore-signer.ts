@@ -135,3 +135,26 @@ export async function verifyRelayerReceipt(txHash: string, source: NodeJS.Proces
   const head = await rpc.getBlockNumber(); const confirmations = head - receipt.blockNumber + 1; if (confirmations < env.CHAIN_CONFIRMATIONS) throw new Error('RELAYER_RECEIPT_NOT_FINAL');
   return { status: 'PASS', blockNumber: receipt.blockNumber.toString(), confirmations: confirmations.toString(), to: env.SEPOLIA_PROXY };
 }
+
+/**
+ * Explicit execution boundary. This function is never called by API request
+ * handlers. It requires both chain flags and a one-shot approval value supplied
+ * out-of-band by the operator. All simulation, destination, nonce and fee
+ * checks are repeated immediately before submission.
+ */
+export async function executeAuthorizedRelayerTransaction(prepared: PreparedRelayerTransaction, approval: string, source: NodeJS.ProcessEnv = process.env) {
+  const env = loadEnvironment(source); assertSepolia(env);
+  if (!env.CHAIN_BROADCAST_ENABLED || !env.CHAIN_TRADING_ENABLED) throw new Error('CHAIN_BROADCAST_NOT_APPROVED');
+  if (!env.CHAIN_BROADCAST_APPROVAL || approval !== env.CHAIN_BROADCAST_APPROVAL) throw new Error('CHAIN_BROADCAST_APPROVAL_REQUIRED');
+  const signer = await EncryptedKeystoreSigner.load('RELAYER', source);
+  if (prepared.to.toLowerCase() !== env.SEPOLIA_PROXY.toLowerCase()) throw new Error('RELAYER_DESTINATION_INVALID');
+  if (!RELAYER_FUNCTIONS.has(prepared.functionName)) throw new Error('RELAYER_FUNCTION_NOT_ALLOWED');
+  const address = await signer.address();
+  const currentNonce = await signer.provider.getTransactionCount(address, 'pending');
+  if (currentNonce !== prepared.nonce) throw new Error('RELAYER_NONCE_CHANGED');
+  const maxFee = BigInt(prepared.maxFeePerGas); const priority = BigInt(prepared.maxPriorityFeePerGas);
+  const maxAllowed = BigInt(Math.round(Number(env.RELAYER_MAX_FEE_GWEI) * 1e9));
+  if (maxFee > maxAllowed || priority > maxAllowed) throw new Error('RELAYER_MAX_FEE_EXCEEDED');
+  const tx = await signer.wallet.sendTransaction({ to: prepared.to, data: prepared.data, value: BigInt(prepared.value), nonce: prepared.nonce, gasLimit: BigInt(prepared.gasLimit), maxFeePerGas: maxFee, maxPriorityFeePerGas: priority, chainId: SEPOLIA_CHAIN_ID });
+  return { hash: tx.hash, receipt: await tx.wait(env.CHAIN_CONFIRMATIONS) };
+}

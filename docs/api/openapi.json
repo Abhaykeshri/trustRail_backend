@@ -884,6 +884,186 @@
         }
       }
     },
+    "/v1/listings/{id}": {
+      "get": {
+        "description": "Authentication: Privy bearer token. Authorization is enforced server-side from the token subject and PostgreSQL user record. Public listing details; cancelled listings are hidden.",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Listing details",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Json"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "422": {
+            "$ref": "#/components/responses/Validation"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "501": {
+            "$ref": "#/components/responses/NotImplemented"
+          }
+        }
+      },
+      "patch": {
+        "description": "Seller-owned listing update with optimistic revision.",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 8,
+              "maxLength": 128
+            }
+          },
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "walletId": {
+                    "type": "string",
+                    "format": "uuid"
+                  },
+                  "expectedRevision": {
+                    "type": "integer",
+                    "minimum": 1
+                  },
+                  "status": {
+                    "type": "string",
+                    "enum": [
+                      "ACTIVE",
+                      "PAUSED",
+                      "CANCELLED"
+                    ]
+                  },
+                  "priceNumerator": {
+                    "type": "string"
+                  },
+                  "priceDenominator": {
+                    "type": "string"
+                  },
+                  "minRaw": {
+                    "type": "string"
+                  },
+                  "maxRaw": {
+                    "type": "string"
+                  },
+                  "encryptedPaymentInstructions": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "walletId",
+                  "expectedRevision"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Seller-owned listing update with optimistic revision.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Json"
+                }
+              }
+            }
+          },
+          "201": {
+            "description": "Seller-owned listing update with optimistic revision.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Json"
+                }
+              }
+            }
+          },
+          "202": {
+            "description": "Seller-owned listing update with optimistic revision.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Json"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "422": {
+            "$ref": "#/components/responses/Validation"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "501": {
+            "$ref": "#/components/responses/NotImplemented"
+          }
+        }
+      }
+    },
     "/v1/negotiations": {
       "get": {
         "description": "Authentication: Privy bearer token. Authorization is enforced server-side from the token subject and PostgreSQL user record. Negotiations where the authenticated actor is buyer or seller",
@@ -1096,7 +1276,7 @@
         }
       },
       "post": {
-        "description": "Create a participant offer with listing revision and inventory checks.",
+        "description": "Create a participant offer; fee and fiat totals are derived/verified by the backend.",
         "parameters": [
           {
             "in": "header",
@@ -1132,7 +1312,8 @@
                   "feeBps": {
                     "type": "integer",
                     "minimum": 0,
-                    "maximum": 200
+                    "maximum": 200,
+                    "description": "Optional compatibility assertion; server derives the configured fee."
                   },
                   "fiatMinorUnits": {
                     "type": "string"
@@ -1159,7 +1340,6 @@
                 },
                 "required": [
                   "netRaw",
-                  "feeBps",
                   "fiatMinorUnits",
                   "priceNumerator",
                   "priceDenominator",
@@ -1173,7 +1353,7 @@
         },
         "responses": {
           "200": {
-            "description": "Create a participant offer with listing revision and inventory checks.",
+            "description": "Create a participant offer; fee and fiat totals are derived/verified by the backend.",
             "content": {
               "application/json": {
                 "schema": {
@@ -1183,7 +1363,7 @@
             }
           },
           "201": {
-            "description": "Create a participant offer with listing revision and inventory checks.",
+            "description": "Create a participant offer; fee and fiat totals are derived/verified by the backend.",
             "content": {
               "application/json": {
                 "schema": {
@@ -1193,7 +1373,7 @@
             }
           },
           "202": {
-            "description": "Create a participant offer with listing revision and inventory checks.",
+            "description": "Create a participant offer; fee and fiat totals are derived/verified by the backend.",
             "content": {
               "application/json": {
                 "schema": {
@@ -2940,7 +3120,7 @@
     },
     "/v1/admin/kyc/{id}/documents": {
       "get": {
-        "description": "Authentication: Privy bearer token. Authorization is enforced server-side from the token subject and PostgreSQL user record. ADMIN/REVIEWER metadata-only KYC document list.",
+        "description": "Authentication: Privy bearer token. Authorization is enforced server-side from the token subject and PostgreSQL user record. ADMIN/REVIEWER KYC document metadata list.",
         "parameters": [
           {
             "in": "path",
@@ -2955,6 +3135,67 @@
         "responses": {
           "200": {
             "description": "Documents",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Json"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "422": {
+            "$ref": "#/components/responses/Validation"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "501": {
+            "$ref": "#/components/responses/NotImplemented"
+          }
+        }
+      }
+    },
+    "/v1/admin/kyc/{id}/documents/{evidenceId}": {
+      "get": {
+        "description": "Authentication: Privy bearer token. Authorization is enforced server-side from the token subject and PostgreSQL user record. ADMIN/REVIEWER authorized integrity-verified KYC document download.",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "in": "path",
+            "name": "evidenceId",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Decrypted development evidence",
             "content": {
               "application/json": {
                 "schema": {

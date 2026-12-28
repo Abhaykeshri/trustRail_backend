@@ -13,7 +13,17 @@ export class PersistentIndexer {
     if (checkpoint) { const block = await this.client.getBlock({ blockNumber: checkpoint.blockNumber }); if (block.hash.toLowerCase() !== checkpoint.blockHash.toLowerCase()) { reorg = true; await repo.markNonCanonical(this.chainId, this.profile, checkpoint.blockNumber); from = checkpoint.blockNumber; } }
     if (from > finalized) return { fromBlock: from, toBlock: finalized, events: 0, reorg };
     const logs = await this.client.getLogs({ address: this.proxy, fromBlock: from, toBlock: finalized }); let events = 0;
-    for (const rawLog of logs) { const log = rawLog as any; try { if (log.blockNumber === null || log.blockHash === null || log.transactionHash === null || log.logIndex === null) continue; const decoded: any = decodeEventLog({ abi: escrowAbi as any, data: log.data, topics: log.topics }); const block = await this.client.getBlock({ blockNumber: log.blockNumber }); const eventName = String(decoded.eventName); const orderId = typeof decoded.args === 'object' && decoded.args && 'orderId' in decoded.args ? String(decoded.args.orderId) : undefined; const inserted = await repo.insertEvent({ chainId: this.chainId, profile: this.profile, blockNumber: log.blockNumber as bigint, blockHash: log.blockHash ?? block.hash, transactionHash: log.transactionHash, logIndex: log.logIndex, eventName, payload: jsonSafe(decoded.args ?? {}) as Record<string, unknown>, orderId, canonical: true, finalized: log.blockNumber <= finalized }); if (inserted && orderId) await repo.reconcileOrder(orderId, eventName); events++; } catch { /* Unknown proxy logs remain outside the indexed event allowlist. */ } }
+    for (const rawLog of logs) {
+      const log = rawLog as any;
+      if (log.blockNumber === null || log.blockHash === null || log.transactionHash === null || log.logIndex === null) continue;
+      let decoded: any;
+      try { decoded = decodeEventLog({ abi: escrowAbi as any, data: log.data, topics: log.topics }); } catch { continue; }
+      const block = await this.client.getBlock({ blockNumber: log.blockNumber });
+      const eventName = String(decoded.eventName);
+      const orderId = typeof decoded.args === 'object' && decoded.args && 'orderId' in decoded.args ? String(decoded.args.orderId) : undefined;
+      const inserted = await repo.insertEventAndReconcile({ chainId: this.chainId, profile: this.profile, blockNumber: log.blockNumber as bigint, blockHash: log.blockHash ?? block.hash, transactionHash: log.transactionHash, logIndex: log.logIndex, eventName, payload: jsonSafe(decoded.args ?? {}) as Record<string, unknown>, orderId, canonical: true, finalized: log.blockNumber <= finalized });
+      if (inserted) events++;
+    }
     const endBlock = await this.client.getBlock({ blockNumber: finalized }); await repo.saveCheckpoint({ chainId: this.chainId, profile: this.profile, blockNumber: finalized, blockHash: endBlock.hash, parentHash: endBlock.parentHash, scanCursor: finalized, finalized: true }); return { fromBlock: from, toBlock: finalized, events, reorg };
   }
 }

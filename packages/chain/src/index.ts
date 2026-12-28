@@ -7,5 +7,5 @@ export async function preflight(): Promise<ChainPreflight> { const env = loadEnv
 export function assertBroadcastDisabled() { const env = loadEnvironment(); if (!env.CHAIN_BROADCAST_ENABLED) throw new Error('Blockchain broadcast is disabled by policy'); }
 export { PersistentIndexer, createPersistentIndexer } from './persistent-indexer';
 export { DisabledEscrowWriter, ViemEscrowReadAdapter } from './escrow-adapter';
-export { EncryptedKeystoreSigner, verifyAdmissionSigner, type SignerRole, type SignerVerification } from './keystore-signer';
+export { EncryptedKeystoreSigner, verifyAdmissionSigner, prepareAuthorizedRelayerTransaction, executeAuthorizedRelayerTransaction, verifyRelayerReceipt, type SignerRole, type SignerVerification } from './keystore-signer';
 export { getAddress, type Address };
