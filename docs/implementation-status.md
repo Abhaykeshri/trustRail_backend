@@ -69,6 +69,17 @@
 - [ ] Coverage target: `pnpm test:coverage` passes 43/43 but reports 43.78% lines and 84.95% branches overall. The requested 95% critical-line / 90% critical-branch target is not met and is not being represented as PASS.
 - [ ] Live authenticated Buyer/Seller/Admin workflow and live chain settlement remain BLOCKED by unavailable isolated authenticated fixtures, missing on-chain Admission/Relayer authorization, and explicit broadcast/trading-disabled controls. No governance operation or transaction was executed.
 
+## Focused corrective pass (2026-12-28)
+
+- [x] `packages/db/src/repositories.ts`: approved KYC review now atomically creates idempotent `ADMISSION_ROLE` `SET_ADMISSION` intents and outbox events for Sepolia wallets. Admission event persistence and wallet reconciliation execute in the same database transaction.
+- [x] `packages/chain/src/transaction-intent-worker.ts` and `packages/db/src/repositories.ts`: admission-role intents have separate claim, nonce reservation, simulation, signed-transaction persistence and explicit approval-gated execution paths. USER_SIGNED intents now support `SUBMITTED`, `CONFIRMED`, `REVERTED` and `REORGED` transitions.
+- [x] `apps/api/app/api/v1/[...resource]/route.ts`: actor-owned `GET /v1/tx-intents/{id}` reconciles receipt status, confirmation depth and canonical block hash; reorged intents can be resubmitted only after fresh sender/calldata validation.
+- [x] `packages/db/src/repositories.ts`: fee reconciliation validates Timelock operation ID, proxy target, `setFeeBps` calldata and matching `FeeUpdated.newFeeBps`, regardless of whether `TimelockCallExecuted` or `FeeUpdated` is indexed first.
+- [x] `tests/integration-fixes.test.ts`: added admission intent ABI encoding, fee calldata validation and canonical state regression coverage. Test suite result: 44/44 passed.
+- [x] Verification: typecheck, lint, OpenAPI (47 routes/54 methods), migrations, all three package builds, API production build, 22-table verification, Railway infrastructure/live tests and provider tests passed.
+- [ ] Coverage remains below target: latest `pnpm test:coverage` reports 41.08% lines and 83.54% branches overall. Critical API/repository/worker/indexer paths still require authenticated disposable fixtures for meaningful higher coverage.
+- [ ] External blockers remain: no isolated real Privy Buyer/Seller/Admin tokens, no authorized on-chain Admission/Relayer execution configuration, and broadcast/trading remain disabled. No transaction, role change or governance operation was executed.
+
 ## Corrective integration pass (2026-12-28, commit after 3be9c98)
 
 - [x] Admission configuration reads deployed ERC-7201 `admissionSigner` and `admissionVersion` read-only, reports the independent `ADMISSION_ROLE` check, and prepares (without executing) `setAdmissionSigner` Safe/Timelock calldata with a unique salt.

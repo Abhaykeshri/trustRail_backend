@@ -1,13 +1,13 @@
 import { Interface } from 'ethers';
 import { TxIntentRepository } from '@trustrail/db';
 import { escrowAbi } from './index';
-import { broadcastSignedRelayerTransaction, inspectRelayerTransaction, prepareAuthorizedRelayerTransaction, signAuthorizedRelayerTransaction } from './keystore-signer';
+import { broadcastSignedAdmissionRoleTransaction, broadcastSignedRelayerTransaction, inspectRelayerTransaction, prepareAdmissionRoleTransaction, prepareAuthorizedRelayerTransaction, signAdmissionRoleTransaction, signAuthorizedRelayerTransaction } from './keystore-signer';
 
 const ACTIONS: Record<string, string> = {
   LOCK_ORDER: 'lockOrder', EXPIRE_ORDER: 'expireOrder', RELEASE_ORDER: 'releaseOrder',
   DISPUTE_RELEASE: 'resolveDispute', DISPUTE_REFUND: 'resolveDispute'
 };
-const ALLOWED_INTENT_FUNCTIONS = new Set(['deposit', 'withdraw', 'lockOrder', 'markPaymentSent', 'cancelUnpaid', 'expireOrder', 'raiseDispute', 'releaseOrder', 'resolveDispute']);
+const ALLOWED_INTENT_FUNCTIONS = new Set(['deposit', 'withdraw', 'lockOrder', 'markPaymentSent', 'cancelUnpaid', 'expireOrder', 'raiseDispute', 'releaseOrder', 'resolveDispute', 'setAdmission']);
 export function normalizedTxHashes(intent: { txHashes?: unknown; tx_hashes?: unknown }) {
   const value = Array.isArray(intent.txHashes) ? intent.txHashes : intent.tx_hashes;
   return Array.isArray(value) ? value.filter((hash): hash is string => typeof hash === 'string') : [];
@@ -32,6 +32,7 @@ export async function processTransactionIntents(db: any, approval: string, sourc
       // re-sign when a durable signed payload exists.
       const hashes = normalizedTxHashes(intent);
       const previousHash = hashes.at(-1);
+      const isAdmission = (intent.payload as Record<string, unknown>)?.execution === 'ADMISSION_ROLE';
       if (typeof previousHash === 'string') {
         const recovered = await inspectRelayerTransaction(previousHash, source);
         if (recovered.status === 'CONFIRMED') {
@@ -39,13 +40,13 @@ export async function processTransactionIntents(db: any, approval: string, sourc
           processed++;
           continue;
         }
-        if (recovered.status === 'FAILED') throw new Error('TX_INTENT_PREVIOUS_TRANSACTION_FAILED');
+        if (recovered.status === 'FAILED') { await repository.markReverted(intent.id, Number(intent.fence)); processed++; continue; }
         if (recovered.status === 'PENDING') {
           await repository.markRecoveredSubmitted(intent.id, Number(intent.fence));
           continue;
         }
         if (recovered.status === 'UNKNOWN' && typeof intent.signedTransaction === 'string') {
-          const result = await broadcastSignedRelayerTransaction(intent.signedTransaction, approval, source);
+          const result = isAdmission ? await broadcastSignedAdmissionRoleTransaction(intent.signedTransaction, approval, source) : await broadcastSignedRelayerTransaction(intent.signedTransaction, approval, source);
           const submitted = await repository.markSubmitted(intent.id, Number(intent.fence), result.hash);
           if (!submitted) throw new Error('TX_INTENT_FENCE_LOST');
           await repository.markConfirmed(intent.id, Number(intent.fence));
@@ -57,7 +58,7 @@ export async function processTransactionIntents(db: any, approval: string, sourc
         if (recovered.status === 'UNKNOWN') throw new Error('TX_INTENT_OUTCOME_UNKNOWN_NO_RESIGN');
       }
       if (typeof intent.signed_transaction === 'string' && intent.status !== 'PENDING') {
-        const result = await broadcastSignedRelayerTransaction(intent.signed_transaction, approval, source);
+        const result = isAdmission ? await broadcastSignedAdmissionRoleTransaction(intent.signed_transaction, approval, source) : await broadcastSignedRelayerTransaction(intent.signed_transaction, approval, source);
         const submitted = await repository.markSubmitted(intent.id, Number(intent.fence), result.hash);
         if (!submitted) throw new Error('TX_INTENT_FENCE_LOST');
         await repository.markConfirmed(intent.id, Number(intent.fence));
@@ -65,12 +66,13 @@ export async function processTransactionIntents(db: any, approval: string, sourc
         continue;
       }
       const encoded = encodeIntentCalldata(String(intent.action), intent.payload as Record<string, unknown>);
-      const prepared = await prepareAuthorizedRelayerTransaction(encoded.functionName, encoded.args, `intent:${intent.id}:${intent.fence}`, source);
-      if (!await repository.reserveNonce(intent.id, Number(intent.fence), prepared.nonce)) throw new Error('TX_INTENT_NONCE_ALREADY_RESERVED');
-      const signed = await signAuthorizedRelayerTransaction(prepared, approval, source);
+      const prepared = isAdmission ? await prepareAdmissionRoleTransaction(String(encoded.args[0]), Boolean(encoded.args[1]), `intent:${intent.id}:${intent.fence}`, source) : await prepareAuthorizedRelayerTransaction(encoded.functionName, encoded.args, `intent:${intent.id}:${intent.fence}`, source);
+      const signerRef = isAdmission ? 'ADMISSION_ROLE' : 'RELAYER';
+      if (!await repository.reserveNonce(intent.id, Number(intent.fence), prepared.nonce, signerRef)) throw new Error('TX_INTENT_NONCE_ALREADY_RESERVED');
+      const signed = isAdmission ? await signAdmissionRoleTransaction(prepared, approval, source) : await signAuthorizedRelayerTransaction(prepared, approval, source);
       const signedRecord = await repository.markSigned(intent.id, Number(intent.fence), signed.hash, signed.rawTransaction, prepared.nonce);
       if (!signedRecord) throw new Error('TX_INTENT_FENCE_LOST');
-      const result = await broadcastSignedRelayerTransaction(signed.rawTransaction, approval, source);
+      const result = isAdmission ? await broadcastSignedAdmissionRoleTransaction(signed.rawTransaction, approval, source) : await broadcastSignedRelayerTransaction(signed.rawTransaction, approval, source);
       const submitted = await repository.markSubmitted(intent.id, Number(intent.fence), result.hash);
       if (!submitted) throw new Error('TX_INTENT_FENCE_LOST');
       await repository.markConfirmed(intent.id, Number(intent.fence));

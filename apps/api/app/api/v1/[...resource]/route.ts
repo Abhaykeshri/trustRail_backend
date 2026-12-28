@@ -275,6 +275,17 @@ async function execute(request: Request, resource: string[]) {
         }
       }
     }
+    if (head === 'tx-intents' && resource[1] && resource.length === 2 && request.method === 'GET') {
+      const repository = new TxIntentRepository(db); const intent = await repository.userIntent(resource[1], actor.userId); if (!intent) throw new Error('TX_INTENT_NOT_FOUND');
+      const hashes = Array.isArray(intent.txHashes) ? intent.txHashes.filter((value: unknown): value is string => typeof value === 'string') : [];
+      const latestHash = hashes.at(-1); const config = loadEnvironment();
+      if (latestHash && intent.status === 'SUBMITTED') {
+        const provider = new JsonRpcProvider(config.SEPOLIA_RPC_URL, config.CHAIN_ID, { staticNetwork: true }); const receipt = await provider.getTransactionReceipt(latestHash);
+        if (receipt?.status === 0) await repository.revertUserByHash(latestHash);
+        else if (receipt?.status === 1) { const block = await provider.getBlock(receipt.blockNumber); if (!block?.hash || block.hash.toLowerCase() !== receipt.blockHash.toLowerCase()) await repository.reorgByHash(latestHash); else if (await provider.getBlockNumber() - receipt.blockNumber + 1 >= config.CHAIN_CONFIRMATIONS) await repository.confirmUserByHash(latestHash); }
+      }
+      return safeResponse(await repository.userIntent(resource[1], actor.userId));
+    }
     if (head === 'tx-intents' && resource[1] && resource[2] === 'hash' && request.method === 'POST') {
       const input = txHashInput.parse(await body(request)); const repository = new TxIntentRepository(db); const intent = await repository.userIntent(resource[1], actor.userId);
       if (!intent || intent.payload?.execution !== 'USER_SIGNED') throw new Error('TX_INTENT_NOT_FOUND');

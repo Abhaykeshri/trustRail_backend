@@ -1,6 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
+import { Interface } from 'ethers';
 import { normalizedTxHashes, trustRailEip712Domain, prepareAdmissionSignerGovernance } from '../packages/chain/src';
-import { replayCanonicalOrderState } from '../packages/db/src/repositories';
+import { feeExecutionMatches, replayCanonicalOrderState } from '../packages/db/src/repositories';
+import { encodeIntentCalldata } from '../packages/chain/src/transaction-intent-worker';
 import { HttpEnvelopeEncryptionProvider, HttpMalwareScanner, createProductionKycProviders } from '../packages/infrastructure/src/secure-kyc';
 
 describe('integration defect regressions', () => {
@@ -24,6 +26,15 @@ describe('integration defect regressions', () => {
     expect(replayCanonicalOrderState([...common, { eventName: 'DisputeResolved', payload: { releasedToBuyer: true } }])).toEqual({ state: 'RELEASED', dispute: false });
     expect(replayCanonicalOrderState([...common, { eventName: 'DisputeResolved', payload: { releasedToBuyer: false } }])).toEqual({ state: 'REFUNDED', dispute: false });
     expect(replayCanonicalOrderState([...common, { eventName: 'OrderCancelled' }])).toEqual({ state: 'CANCELLED', dispute: false });
+  });
+
+  it('encodes KYC admission intents and validates fee execution calldata', () => {
+    const admission = encodeIntentCalldata('SET_ADMISSION', { functionName: 'setAdmission', args: [`0x${'33'.repeat(20)}`, true] });
+    expect(admission.functionName).toBe('setAdmission');
+    expect(admission.data).toMatch(/^0x/);
+    const execution = { operationId: `0x${'44'.repeat(32)}`, target: `0x${'11'.repeat(20)}`, data: new Interface(['function setFeeBps(uint256)']).encodeFunctionData('setFeeBps', [20]) };
+    expect(feeExecutionMatches(execution, { newFeeBps: '20' }, `0x${'11'.repeat(20)}`, 20)).toBe(true);
+    expect(feeExecutionMatches(execution, { newFeeBps: '21' }, `0x${'11'.repeat(20)}`, 20)).toBe(false);
   });
 
   it('prepares the separate stored admissionSigner governance operation', () => {

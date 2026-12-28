@@ -8,7 +8,7 @@ export async function preflight(): Promise<ChainPreflight> { const env = loadEnv
 export function assertBroadcastDisabled() { const env = loadEnvironment(); if (!env.CHAIN_BROADCAST_ENABLED) throw new Error('Blockchain broadcast is disabled by policy'); }
 export { PersistentIndexer, createPersistentIndexer } from './persistent-indexer';
 export { DisabledEscrowWriter, ViemEscrowReadAdapter } from './escrow-adapter';
-export { EncryptedKeystoreSigner, verifyAdmissionSigner, signAdmissionPermit, trustRailEip712Domain, prepareAuthorizedRelayerTransaction, executeAuthorizedRelayerTransaction, signAuthorizedRelayerTransaction, broadcastSignedRelayerTransaction, verifyRelayerReceipt, type SignerRole, type SignerVerification } from './keystore-signer';
+export { EncryptedKeystoreSigner, verifyAdmissionSigner, signAdmissionPermit, trustRailEip712Domain, prepareAuthorizedRelayerTransaction, prepareAdmissionRoleTransaction, executeAuthorizedRelayerTransaction, signAuthorizedRelayerTransaction, signAdmissionRoleTransaction, broadcastSignedRelayerTransaction, broadcastSignedAdmissionRoleTransaction, verifyRelayerReceipt, type SignerRole, type SignerVerification } from './keystore-signer';
 export { encodeIntentCalldata, processTransactionIntents, normalizedTxHashes } from './transaction-intent-worker';
 export { prepareFeeGovernance, prepareAdmissionSignerGovernance } from './fee-governance';
 export { readAdmissionChainConfig, verifyAdmissionConfiguration, TRUSTRAIL_STORAGE_LOCATION } from './admission-config';

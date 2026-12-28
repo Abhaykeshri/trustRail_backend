@@ -149,6 +149,35 @@ export async function prepareAdmissionUpdate(wallet: string, approved: boolean, 
   return { to: env.SEPOLIA_PROXY, data, wallet: wallet.toLowerCase(), approved, gasLimit: gas.toString(), signer: signerAddress, broadcast: 'DISABLED' };
 }
 
+export async function prepareAdmissionRoleTransaction(wallet: string, approved: boolean, idempotencyKey: string, source: NodeJS.ProcessEnv = process.env): Promise<PreparedRelayerTransaction> {
+  if (!/^[A-Za-z0-9._:-]{8,128}$/.test(idempotencyKey)) throw new Error('ADMISSION_IDEMPOTENCY_KEY_INVALID');
+  const env = loadEnvironment(source); assertSepolia(env); const signer = await EncryptedKeystoreSigner.load('ADMISSION_ROLE', source); const address = await signer.address();
+  const contract = interfaceContract(env.SEPOLIA_PROXY, signer.provider); const role = await contract.ADMISSION_ROLE(); if (!await contract.hasRole(role, address)) throw new Error('ADMISSION_ROLE_NOT_GRANTED');
+  const data = new Interface(escrowAbi as any).encodeFunctionData('setAdmission', [wallet, approved]); const call = { to: env.SEPOLIA_PROXY, data, value: 0n, from: address };
+  try { await signer.provider.call(call); } catch { throw new Error('ADMISSION_UPDATE_SIMULATION_REVERTED'); }
+  const estimated = await signer.provider.estimateGas(call); const gasLimit = (estimated * 120n) / 100n; if (gasLimit > BigInt(env.RELAYER_MAX_GAS)) throw new Error('ADMISSION_UPDATE_GAS_LIMIT_EXCEEDED');
+  const feeData = await signer.provider.getFeeData(); const maxFee = feeData.maxFeePerGas ?? feeData.gasPrice; const priority = feeData.maxPriorityFeePerGas ?? feeData.gasPrice; if (!maxFee || !priority) throw new Error('RELAYER_FEE_DATA_UNAVAILABLE');
+  const maxAllowed = BigInt(Math.round(Number(env.RELAYER_MAX_FEE_GWEI) * 1e9)); if (maxFee > maxAllowed || priority > maxAllowed) throw new Error('RELAYER_MAX_FEE_EXCEEDED');
+  return { to: env.SEPOLIA_PROXY, data, value: '0', nonce: await signer.provider.getTransactionCount(address, 'pending'), gasLimit: gasLimit.toString(), maxFeePerGas: maxFee.toString(), maxPriorityFeePerGas: priority.toString(), functionName: 'setAdmission', requestHash: keccak256(data), idempotencyKey };
+}
+
+export async function signAdmissionRoleTransaction(prepared: PreparedRelayerTransaction, approval: string, source: NodeJS.ProcessEnv = process.env) {
+  const env = loadEnvironment(source); assertSepolia(env, true); if (!env.CHAIN_BROADCAST_APPROVAL || approval !== env.CHAIN_BROADCAST_APPROVAL) throw new Error('CHAIN_BROADCAST_APPROVAL_REQUIRED');
+  const signer = await EncryptedKeystoreSigner.load('ADMISSION_ROLE', source); const address = await signer.address(); if (prepared.to.toLowerCase() !== env.SEPOLIA_PROXY.toLowerCase() || prepared.functionName !== 'setAdmission') throw new Error('ADMISSION_TRANSACTION_NOT_ALLOWED');
+  const role = await interfaceContract(env.SEPOLIA_PROXY, signer.provider).ADMISSION_ROLE(); if (!await interfaceContract(env.SEPOLIA_PROXY, signer.provider).hasRole(role, address)) throw new Error('ADMISSION_ROLE_NOT_GRANTED');
+  try { await signer.provider.call({ to: prepared.to, data: prepared.data, value: 0n, from: address }); } catch { throw new Error('ADMISSION_UPDATE_SIMULATION_REVERTED'); }
+  const currentNonce = await signer.provider.getTransactionCount(address, 'pending'); if (currentNonce !== prepared.nonce) throw new Error('ADMISSION_NONCE_CHANGED');
+  const maxAllowed = BigInt(Math.round(Number(env.RELAYER_MAX_FEE_GWEI) * 1e9)); if (BigInt(prepared.maxFeePerGas) > maxAllowed || BigInt(prepared.maxPriorityFeePerGas) > maxAllowed) throw new Error('RELAYER_MAX_FEE_EXCEEDED');
+  const rawTransaction = await signer.wallet.signTransaction({ to: prepared.to, data: prepared.data, value: 0n, nonce: prepared.nonce, gasLimit: BigInt(prepared.gasLimit), maxFeePerGas: BigInt(prepared.maxFeePerGas), maxPriorityFeePerGas: BigInt(prepared.maxPriorityFeePerGas), chainId: SEPOLIA_CHAIN_ID }); return { rawTransaction, hash: keccak256(rawTransaction) };
+}
+
+export async function broadcastSignedAdmissionRoleTransaction(rawTransaction: string, approval: string, source: NodeJS.ProcessEnv = process.env) {
+  const env = loadEnvironment(source); assertSepolia(env, true); if (!env.CHAIN_BROADCAST_APPROVAL || approval !== env.CHAIN_BROADCAST_APPROVAL) throw new Error('CHAIN_BROADCAST_APPROVAL_REQUIRED');
+  const signer = await EncryptedKeystoreSigner.load('ADMISSION_ROLE', source); const signedTx = Transaction.from(rawTransaction); const parsed = new Interface(escrowAbi as any).parseTransaction({ data: signedTx.data, value: signedTx.value });
+  if (signedTx.chainId !== BigInt(SEPOLIA_CHAIN_ID) || signedTx.to?.toLowerCase() !== env.SEPOLIA_PROXY.toLowerCase() || signedTx.value !== 0n || !parsed || parsed.name !== 'setAdmission' || signedTx.from?.toLowerCase() !== (await signer.address()).toLowerCase()) throw new Error('ADMISSION_SIGNED_TRANSACTION_NOT_ALLOWED');
+  if (signedTx.gasLimit > BigInt(env.RELAYER_MAX_GAS)) throw new Error('RELAYER_GAS_LIMIT_EXCEEDED'); const tx = await signer.provider.broadcastTransaction(rawTransaction); return { hash: tx.hash, receipt: await tx.wait(env.CHAIN_CONFIRMATIONS) };
+}
+
 const preparedByKey = new Map<string, PreparedRelayerTransaction>();
 export async function prepareAuthorizedRelayerTransaction(functionName: string, args: readonly unknown[], idempotencyKey: string, source: NodeJS.ProcessEnv = process.env): Promise<PreparedRelayerTransaction> {
   if (!/^[A-Za-z0-9._:-]{8,128}$/.test(idempotencyKey)) throw new Error('RELAYER_IDEMPOTENCY_KEY_INVALID');
