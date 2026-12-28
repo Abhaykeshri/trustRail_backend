@@ -16,7 +16,7 @@ try {
 const mode = parseSupervisorMode(process.argv.slice(2));
 async function validateEnvironment() {
   await new Promise((resolve, reject) => {
-    const check = spawn(process.platform === 'win32' ? 'pnpm.cmd' : 'pnpm', ['env:check'], { stdio: 'inherit', env: process.env, windowsHide: true });
+    const check = spawn(process.execPath, [resolve('node_modules/tsx/dist/cli.mjs'), 'scripts/env-check.ts'], { stdio: 'inherit', env: process.env, windowsHide: true });
     check.on('error', reject);
     check.on('exit', (code) => code === 0 ? resolve() : reject(new Error(`env:check exited with ${code}`)));
   });
@@ -73,6 +73,7 @@ function spawnService(spec) {
 async function waitForApi() {
   const deadline = Date.now() + 30_000;
   while (Date.now() < deadline && !shuttingDown) {
+    if (children.size < specs.length) throw new Error('a required service exited before API readiness');
     try { if ((await fetch(`http://127.0.0.1:${port}/api/health/ready`)).ok) return; } catch { /* still starting */ }
     await delay(500);
   }
