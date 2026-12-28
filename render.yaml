@@ -4,6 +4,7 @@ services:
     runtime: node
     buildCommand: corepack enable && pnpm install --frozen-lockfile && pnpm build:api
     startCommand: pnpm start:api
+    # Keep API, worker and indexer as separate Render services to avoid duplicate processes.
     healthCheckPath: /api/health/ready
     autoDeploy: false
   - type: worker

@@ -7,9 +7,12 @@
     "node": ">=20.18.0"
   },
   "scripts": {
+    "dev": "node scripts/supervisor.mjs --dev",
+    "start": "node scripts/supervisor.mjs",
+    "build": "node scripts/build-all.mjs",
     "dev:api": "next dev apps/api",
     "build:api": "next build apps/api",
-    "start:api": "next start apps/api -p ${PORT:-3000}",
+    "start:api": "node scripts/run-api.mjs",
     "build:indexer": "tsc -p apps/indexer/tsconfig.json",
     "start:indexer": "node dist/apps/indexer/src/main.js",
     "build:worker": "tsc -p apps/workers/tsconfig.json",

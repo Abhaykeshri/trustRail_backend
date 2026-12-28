@@ -174,7 +174,16 @@ pnpm infra:check
 pnpm db:migrate
 pnpm db:verify-tables
 pnpm openapi:check
-pnpm dev:api
+pnpm dev
+
+`pnpm dev` starts the Next.js API, Kafka worker and blockchain indexer under one
+cross-platform supervisor. Production uses `pnpm start` after `pnpm build`.
+Logs are prefixed `[API]`, `[WORKER]` and `[INDEXER]`. The supervisor validates
+the port, waits for `/api/health/ready`, and stops all children if a required
+service fails. SIGINT/SIGTERM perform graceful shutdown. Trading and blockchain
+broadcasting remain configuration-gated.
+
+For independently scaled deployments, keep using the individual commands:
 ```
 
 Production-style processes:
