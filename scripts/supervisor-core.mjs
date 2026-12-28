@@ -8,12 +8,12 @@ export function parseSupervisorMode(argv = []) {
   return argv.includes('--dev') ? 'development' : 'production';
 }
 
-export function serviceSpecs({ mode, nodePath = process.execPath, nextPath = resolve('node_modules/next/dist/bin/next'), port = 3000 } = {}) {
+export function serviceSpecs({ mode, nodePath = process.execPath, nextPath = resolve('node_modules/next/dist/bin/next'), tsxPath = resolve('node_modules/tsx/dist/cli.mjs'), port = 3000 } = {}) {
   const development = mode === 'development';
   return [
     { name: 'API', command: nodePath, args: [nextPath, development ? 'dev' : 'start', 'apps/api', '-p', String(port)], required: true, readiness: 'http' },
-    { name: 'WORKER', command: nodePath, args: development ? ['--import', 'tsx', 'apps/workers/src/main.ts'] : ['dist/apps/workers/src/main.js'], required: true, readiness: 'process' },
-    { name: 'INDEXER', command: nodePath, args: development ? ['--import', 'tsx', 'apps/indexer/src/main.ts'] : ['dist/apps/indexer/src/main.js'], required: true, readiness: 'process' },
+    { name: 'WORKER', command: nodePath, args: development ? [tsxPath, 'apps/workers/src/main.ts'] : ['dist/apps/workers/src/main.js'], required: true, readiness: 'process' },
+    { name: 'INDEXER', command: nodePath, args: development ? [tsxPath, 'apps/indexer/src/main.ts'] : ['dist/apps/indexer/src/main.js'], required: true, readiness: 'process' },
   ];
 }
 

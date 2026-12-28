@@ -16,10 +16,10 @@ describe('unified service supervisor', () => {
   });
 
   it('runs source entrypoints in development without duplicate service specs', () => {
-    const specs = serviceSpecs({ mode: 'development', port: 4310, nodePath: 'node', nextPath: 'next' });
+    const specs = serviceSpecs({ mode: 'development', port: 4310, nodePath: 'node', nextPath: 'next', tsxPath: 'tsx-cli' });
     expect(specs).toHaveLength(3);
-    expect(specs[1].args).toEqual(['--import', 'tsx', 'apps/workers/src/main.ts']);
-    expect(specs[2].args).toEqual(['--import', 'tsx', 'apps/indexer/src/main.ts']);
+    expect(specs[1].args).toEqual(['tsx-cli', 'apps/workers/src/main.ts']);
+    expect(specs[2].args).toEqual(['tsx-cli', 'apps/indexer/src/main.ts']);
   });
 
   it('detects missing production worker/indexer artifacts', () => {
