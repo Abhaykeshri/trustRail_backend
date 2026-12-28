@@ -29,17 +29,17 @@ export type AdmissionPermit = {
 };
 export type SignerVerification = {
   mode: Environment['SIGNER_MODE']; chainId: number; admissionAddress: string; relayerAddress: string;
-  admissionRoleGranted: boolean; rejectedPrivilegedAddresses: boolean; relayerBalanceWei: string; broadcast: 'DISABLED';
+  admissionRoleGranted: boolean; disputeRoleGranted: boolean; rejectedPrivilegedAddresses: boolean; relayerBalanceWei: string; broadcast: 'DISABLED';
 };
 export type PreparedRelayerTransaction = {
   to: string; data: string; value: string; nonce: number; gasLimit: string; maxFeePerGas: string; maxPriorityFeePerGas: string;
   functionName: string; requestHash: string; idempotencyKey: string;
 };
 
-function assertSepolia(env: Environment) {
+function assertSepolia(env: Environment, execution = false) {
   if (env.CHAIN_ID !== SEPOLIA_CHAIN_ID) throw new Error('SIGNER_ADAPTER_SEPOLIA_ONLY');
   if (env.SIGNER_MODE === 'private_key' && !['development', 'test'].includes(env.APP_ENV)) throw new Error('PRIVATE_KEY_SIGNER_DEMO_ONLY');
-  if (env.CHAIN_BROADCAST_ENABLED || env.CHAIN_TRADING_ENABLED) throw new Error('SIGNER_SETUP_REQUIRES_BROADCAST_DISABLED');
+  if (execution && (!env.CHAIN_BROADCAST_ENABLED || !env.CHAIN_TRADING_ENABLED)) throw new Error('CHAIN_BROADCAST_NOT_APPROVED');
 }
 function signerReferencePath(reference: string) { if (!reference || !reference.trim()) throw new Error('SIGNER_REFERENCE_REQUIRED'); return isAbsolute(reference) ? reference : resolve(process.cwd(), reference); }
 function provider(env: Environment) { return new JsonRpcProvider(env.SEPOLIA_RPC_URL, SEPOLIA_CHAIN_ID, { staticNetwork: true }); }
@@ -85,14 +85,17 @@ export async function verifyAdmissionSigner(source: NodeJS.ProcessEnv = process.
   } catch (error) { if (error instanceof Error && error.message === 'SIGNER_IS_SAFE_OWNER') throw error; throw new Error('SAFE_OWNER_LOOKUP_FAILED'); }
   if (feePolicy[2] && [admissionAddress, relayerAddress].some((address) => lower(String(feePolicy[2])) === lower(address))) throw new Error('SIGNER_IS_TREASURY');
   if (forbidden.has(lower(admissionAddress)) || forbidden.has(lower(relayerAddress))) throw new Error('SIGNER_IS_PRIVILEGED_OR_FORBIDDEN');
+  let disputeRoleGranted = false;
   for (const roleName of GOVERNANCE_ROLE_NAMES) {
     const role = await contract[roleName]();
-    if (await contract.hasRole(role, admissionAddress) || await contract.hasRole(role, relayerAddress)) throw new Error('SIGNER_HAS_PRIVILEGED_ROLE');
+    const admissionHasRole = await contract.hasRole(role, admissionAddress); const relayerHasRole = await contract.hasRole(role, relayerAddress);
+    if (roleName === 'DISPUTE_ROLE') { disputeRoleGranted = Boolean(relayerHasRole); if (admissionHasRole) throw new Error('SIGNER_HAS_PRIVILEGED_ROLE'); }
+    else if (admissionHasRole || relayerHasRole) throw new Error('SIGNER_HAS_PRIVILEGED_ROLE');
   }
   const chainId = await admission.networkChainId(); if (chainId !== SEPOLIA_CHAIN_ID) throw new Error('SIGNER_PROVIDER_CHAIN_MISMATCH');
   const relayerBalanceWei = (await relayer.provider.getBalance(relayerAddress)).toString();
   if (BigInt(relayerBalanceWei) <= 0n) throw new Error('RELAYER_SEPOLIA_ETH_BALANCE_REQUIRED');
-  return { mode: env.SIGNER_MODE, chainId, admissionAddress, relayerAddress, admissionRoleGranted, rejectedPrivilegedAddresses: true, relayerBalanceWei, broadcast: 'DISABLED' };
+  return { mode: env.SIGNER_MODE, chainId, admissionAddress, relayerAddress, admissionRoleGranted, disputeRoleGranted, rejectedPrivilegedAddresses: true, relayerBalanceWei, broadcast: 'DISABLED' };
 }
 
 function permitValid(permit: AdmissionPermit) {
@@ -143,13 +146,16 @@ export async function verifyRelayerReceipt(txHash: string, source: NodeJS.Proces
  * checks are repeated immediately before submission.
  */
 export async function executeAuthorizedRelayerTransaction(prepared: PreparedRelayerTransaction, approval: string, source: NodeJS.ProcessEnv = process.env) {
-  const env = loadEnvironment(source); assertSepolia(env);
-  if (!env.CHAIN_BROADCAST_ENABLED || !env.CHAIN_TRADING_ENABLED) throw new Error('CHAIN_BROADCAST_NOT_APPROVED');
+  const env = loadEnvironment(source); assertSepolia(env, true);
   if (!env.CHAIN_BROADCAST_APPROVAL || approval !== env.CHAIN_BROADCAST_APPROVAL) throw new Error('CHAIN_BROADCAST_APPROVAL_REQUIRED');
   const signer = await EncryptedKeystoreSigner.load('RELAYER', source);
   if (prepared.to.toLowerCase() !== env.SEPOLIA_PROXY.toLowerCase()) throw new Error('RELAYER_DESTINATION_INVALID');
   if (!RELAYER_FUNCTIONS.has(prepared.functionName)) throw new Error('RELAYER_FUNCTION_NOT_ALLOWED');
   const address = await signer.address();
+  try { await signer.provider.call({ to: prepared.to, data: prepared.data, value: BigInt(prepared.value), from: address }); } catch { throw new Error('RELAYER_SIMULATION_REVERTED'); }
+  let estimated: bigint;
+  try { estimated = await signer.provider.estimateGas({ to: prepared.to, data: prepared.data, value: BigInt(prepared.value), from: address }); } catch { throw new Error('RELAYER_GAS_ESTIMATION_FAILED'); }
+  if (estimated > BigInt(prepared.gasLimit)) throw new Error('RELAYER_GAS_LIMIT_EXCEEDED');
   const currentNonce = await signer.provider.getTransactionCount(address, 'pending');
   if (currentNonce !== prepared.nonce) throw new Error('RELAYER_NONCE_CHANGED');
   const maxFee = BigInt(prepared.maxFeePerGas); const priority = BigInt(prepared.maxPriorityFeePerGas);

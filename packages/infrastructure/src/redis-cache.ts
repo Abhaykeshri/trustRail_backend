@@ -2,12 +2,21 @@ import Redis from 'ioredis';
 import { loadEnvironment } from '@trustrail/config';
 
 let client: Redis | null | undefined;
-function redisClient() {
+export function redisClient() {
   if (client !== undefined) return client;
   const url = loadEnvironment().REDIS_URL;
   if (!url) { client = null; return client; }
   client = new Redis(url, { lazyConnect: false, maxRetriesPerRequest: 1, enableOfflineQueue: false });
   return client;
+}
+export function securityRedis() {
+  const redis = redisClient();
+  if (!redis) return null;
+  return {
+    incr: (key: string) => redis.incr(key),
+    expire: (key: string, seconds: number) => redis.expire(key, seconds),
+    set: (key: string, value: string, _mode: 'NX', _expiry: 'EX', seconds: number) => redis.set(key, value, 'EX', seconds, 'NX')
+  };
 }
 
 export async function getCachedJson<T>(key: string): Promise<T | null> {

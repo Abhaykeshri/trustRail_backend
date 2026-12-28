@@ -8,4 +8,6 @@ export function assertBroadcastDisabled() { const env = loadEnvironment(); if (!
 export { PersistentIndexer, createPersistentIndexer } from './persistent-indexer';
 export { DisabledEscrowWriter, ViemEscrowReadAdapter } from './escrow-adapter';
 export { EncryptedKeystoreSigner, verifyAdmissionSigner, prepareAuthorizedRelayerTransaction, executeAuthorizedRelayerTransaction, verifyRelayerReceipt, type SignerRole, type SignerVerification } from './keystore-signer';
+export { encodeIntentCalldata, processTransactionIntents } from './transaction-intent-worker';
+export { prepareFeeGovernance } from './fee-governance';
 export { getAddress, type Address };

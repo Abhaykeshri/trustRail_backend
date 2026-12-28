@@ -40,4 +40,23 @@ export function requireStepUp(provided: boolean, code?: string, secret?: string,
   if (current.used.has(code)) throw new Error('STEP_UP_REPLAYED');
   current.used.add(code);
 }
+export type DistributedMfaStore = {
+  incr(key: string): Promise<number>;
+  expire(key: string, seconds: number): Promise<unknown>;
+  set(key: string, value: string, mode: 'NX', expiry: 'EX', seconds: number): Promise<'OK' | null>;
+};
+export async function requireDistributedStepUp(provided: boolean, code: string | undefined, secret: string | undefined, actorKey: string, store: DistributedMfaStore | null, now = Date.now()) {
+  if (!store) throw new Error('STEP_UP_DISTRIBUTED_STORE_REQUIRED');
+  if (!provided) throw new Error('STEP_UP_REQUIRED');
+  if (!secret) throw new Error('STEP_UP_NOT_CONFIGURED');
+  const counter = Math.floor(now / 30_000);
+  const attemptsKey = `trustrail:mfa:attempts:${actorKey}:${counter}`;
+  const attempts = await store.incr(attemptsKey);
+  if (attempts === 1) await store.expire(attemptsKey, 90);
+  if (attempts > 5) throw new Error('STEP_UP_RATE_LIMITED');
+  if (!code || !verifyTotp(code, secret, now)) throw new Error('STEP_UP_INVALID');
+  const replayKey = `trustrail:mfa:used:${actorKey}:${counter}:${code}`;
+  const accepted = await store.set(replayKey, '1', 'NX', 'EX', 90);
+  if (accepted !== 'OK') throw new Error('STEP_UP_REPLAYED');
+}
 export function safeNotificationBody(body: string) { return body.replace(/https?:\/\/\S+/gi, '[link removed]').slice(0, 500); }

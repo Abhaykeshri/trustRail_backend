@@ -19,6 +19,7 @@
     "infra:check": "tsx scripts/infra-check.ts",
     "chain:preflight": "tsx scripts/chain-preflight.ts",
     "chain:verify-signers": "tsx scripts/verify-signers.ts",
+    "chain:audit-dispute-authority": "tsx scripts/audit-dispute-authority.ts",
     "chain:prepare-admission-rotation": "tsx scripts/prepare-admission-rotation.ts",
     "openapi:generate": "tsx scripts/generate-openapi.ts",
     "openapi:check": "tsx scripts/verify-openapi.ts",

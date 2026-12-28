@@ -11,4 +11,5 @@ coverage/
 technical-paper.txt
 contract-source-*/
 drizzle/meta/*
-!drizzle/meta/.gitkeep
+!drizzle/meta/
+!drizzle/meta/*
