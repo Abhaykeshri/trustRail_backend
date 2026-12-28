@@ -36,6 +36,13 @@
       "when": 1798450272884,
       "tag": "0004_premium_mercury",
       "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "7",
+      "when": 1798457393149,
+      "tag": "0005_polite_nightcrawler",
+      "breakpoints": true
     }
   ]
 }

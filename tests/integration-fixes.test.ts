@@ -1,8 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
 import { Interface } from 'ethers';
 import { normalizedTxHashes, trustRailEip712Domain, prepareAdmissionSignerGovernance } from '../packages/chain/src';
-import { feeExecutionMatches, publicTransactionIntent, replayCanonicalOrderState } from '../packages/db/src/repositories';
-import { encodeIntentCalldata } from '../packages/chain/src/transaction-intent-worker';
+import { admissionIntentDedupeKey, canonicalDisputeCaseStatus, feeExecutionMatches, publicTransactionIntent, replayCanonicalOrderState } from '../packages/db/src/repositories';
+import { encodeIntentCalldata, isUnknownTransactionOutcome } from '../packages/chain/src/transaction-intent-worker';
 import { HttpEnvelopeEncryptionProvider, HttpMalwareScanner, createProductionKycProviders } from '../packages/infrastructure/src/secure-kyc';
 import { ADMIN_BOOTSTRAP_CONFIRMATION, parseAdminBootstrapArgs } from '../packages/operations/src/admin-bootstrap';
 
@@ -52,6 +52,16 @@ describe('integration defect regressions', () => {
     const execution = { operationId: `0x${'44'.repeat(32)}`, target: `0x${'11'.repeat(20)}`, data: new Interface(['function setFeeBps(uint256)']).encodeFunctionData('setFeeBps', [20]) };
     expect(feeExecutionMatches(execution, { newFeeBps: '20' }, `0x${'11'.repeat(20)}`, 20)).toBe(true);
     expect(feeExecutionMatches(execution, { newFeeBps: '21' }, `0x${'11'.repeat(20)}`, 20)).toBe(false);
+  });
+
+  it('uses approval-event identity in admission dedupe keys and never rolls back an unknown outcome', () => {
+    const wallet = `0x${'33'.repeat(20)}`;
+    expect(admissionIntentDedupeKey(wallet, true, 'kyc:case:1')).toBe(admissionIntentDedupeKey(wallet.toUpperCase(), true, 'kyc:case:1'));
+    expect(admissionIntentDedupeKey(wallet, true, 'kyc:case:1')).not.toBe(admissionIntentDedupeKey(wallet, false, 'kyc:case:1'));
+    expect(isUnknownTransactionOutcome(new Error('TX_INTENT_OUTCOME_UNKNOWN_NO_RESIGN'))).toBe(true);
+    expect(isUnknownTransactionOutcome(new Error('RELAYER_SIMULATION_REVERTED'))).toBe(false);
+    expect(canonicalDisputeCaseStatus([], true)).toBe('OPEN');
+    expect(canonicalDisputeCaseStatus([{ eventName: 'DisputeOpened' }, { eventName: 'DisputeResolved' }], false)).toBe('RESOLVED');
   });
 
   it('prepares the separate stored admissionSigner governance operation', () => {

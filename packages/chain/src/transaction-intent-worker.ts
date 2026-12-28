@@ -12,6 +12,7 @@ export function normalizedTxHashes(intent: { txHashes?: unknown; tx_hashes?: unk
   const value = Array.isArray(intent.txHashes) ? intent.txHashes : intent.tx_hashes;
   return Array.isArray(value) ? value.filter((hash): hash is string => typeof hash === 'string') : [];
 }
+export function isUnknownTransactionOutcome(error: unknown) { return error instanceof Error && error.message === 'TX_INTENT_OUTCOME_UNKNOWN_NO_RESIGN'; }
 
 export function encodeIntentCalldata(action: string, payload: Record<string, unknown>) {
   const functionName = String(payload.functionName ?? ACTIONS[action] ?? '');
@@ -81,9 +82,15 @@ export async function processTransactionIntents(db: any, approval: string, sourc
       if (!submitted) throw new Error('TX_INTENT_FENCE_LOST');
       await repository.markConfirmed(intent.id, Number(intent.fence));
       processed++;
-    } catch {
+    } catch (error) {
       const attempts = Number(intent.attempts ?? 0);
-      await repository.markFailed(intent.id, Number(intent.fence), new Date(Date.now() + Math.min(300_000, 2 ** attempts * 1000)), attempts >= 5);
+      const nextRunAt = new Date(Date.now() + Math.min(300_000, 2 ** attempts * 1000));
+      // Once a hash has been persisted, every non-terminal probe/broadcast
+      // error is an unknown chain outcome. Keep the intent submitted and
+      // retry the same hash; never roll the order back merely because the RPC
+      // or worker crashed while the transaction may still be mined.
+      if (isUnknownTransactionOutcome(error) || typeof normalizedTxHashes(intent).at(-1) === 'string') await repository.deferUnknown(intent.id, Number(intent.fence), nextRunAt);
+      else await repository.markFailed(intent.id, Number(intent.fence), nextRunAt, attempts >= 5);
     }
   }
   return { claimed: claimed.length, processed };

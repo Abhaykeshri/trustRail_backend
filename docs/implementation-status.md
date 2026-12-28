@@ -102,6 +102,7 @@
 - [x] Regression evidence: `tests/integration-fixes.test.ts` now includes the public intent DTO secret-boundary regression; final complete suite result is 45/45, with typecheck, lint and builds passing.
 - [ ] Coverage remains below the requested 95% critical-line / 90% critical-branch target: final `pnpm test:coverage` result is 40.22% lines/statements and 82.97% branches. Live Buyer/Seller/Admin E2E, authorized admission execution and broadcast remain BLOCKED; no credentials, role change or transaction was used.
 - [x] One-time admin bootstrap: `pnpm admin:bootstrap` requires an existing Privy user ID, direct Privy existence verification, PostgreSQL existence verification, exact operator confirmation, current TOTP MFA, and an atomic idempotent `ADMIN` + `APPROVED` update with an immutable audit event. It is CLI-only; no public self-promotion route or default password exists. Regression parser tests pass; no real account was promoted during verification.
+- [x] Corrective bootstrap/recovery patch: `tx_intents.dedupe_key` is unique at the database layer and includes wallet, approval value and approval-event identity; initial admin bootstrap uses a PostgreSQL advisory transaction lock and rejects a different target after the first ADMIN exists; unknown persisted transaction outcomes remain SUBMITTED/deferred and never trigger rollback; orphaned dispute cases, approvals and multiple fee-event pairs are reconciled from surviving canonical events.
 
 ## Verification evidence
 
