@@ -17,4 +17,9 @@ describe('transactional outbox source contract', () => {
     const eventLines = source.split('\n').filter((line) => line.includes('appendOutbox(') && line.includes('payload'));
     expect(eventLines.every((line) => !/privateKey|password|secret|encryptedForm|signatureRef|approvalRef/i.test(line))).toBe(true);
   });
+
+  it('uses the actual quoted Drizzle timestamp column in raw claim SQL', () => {
+    expect(source).not.toContain('ORDER BY created_at');
+    expect(source.match(/ORDER BY "createdAt"/g)?.length).toBe(2);
+  });
 });
