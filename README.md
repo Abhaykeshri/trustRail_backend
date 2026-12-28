@@ -150,6 +150,16 @@ The indexer starts at the verified deployment block, scans only finalized blocks
 - Pending KYC users may schedule their verification meeting but do not receive trading permission.
 - KYC documents are encrypted with AES-256-GCM in development, stored under quarantine keys and protected by uploader/admin authorization plus integrity hashes. Production uses the fail-closed HTTP KMS envelope and malware scanner adapters (`KMS_PROVIDER`, `KMS_ENDPOINT`, `KMS_AUTH_TOKEN`, `MALWARE_SCANNER_PROVIDER`, `MALWARE_SCANNER_ENDPOINT`, `MALWARE_SCANNER_AUTH_TOKEN`).
 - Admin sensitive actions require server-only `ADMIN_MFA_SECRET`, a current TOTP and replay/attempt controls.
+
+### One-time admin bootstrap
+
+There is no default admin username or password. Bootstrap is an operator-only CLI and never a public API:
+
+```powershell
+pnpm admin:bootstrap -- --privy-user-id did:privy:<existing-user-id> --confirm ADMIN_BOOTSTRAP
+```
+
+The command verifies the user directly with Privy and in PostgreSQL, requires the exact interactive confirmation plus the current TOTP generated from server-only `ADMIN_MFA_SECRET`, then atomically assigns `role=ADMIN` and `status=APPROVED` and writes an immutable audit event. Repeating the command is idempotent and reports `ALREADY_COMPLETE` without changing the user or adding another audit record. It never prints MFA secrets, Privy credentials or database credentials. Do not pass the MFA code as a command-line argument or commit it.
 - Signer modes support encrypted keystores and demo-only Sepolia private-key mode. Admission and Relayer wallets must be separate and cannot be Safe owners, treasury or privileged governance wallets. Private keys must never be committed or exposed to frontend variables.
 - No smart-contract role changes, transaction signatures or broadcasts happen during configuration checks.
 

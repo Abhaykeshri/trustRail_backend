@@ -4,6 +4,7 @@ import { normalizedTxHashes, trustRailEip712Domain, prepareAdmissionSignerGovern
 import { feeExecutionMatches, publicTransactionIntent, replayCanonicalOrderState } from '../packages/db/src/repositories';
 import { encodeIntentCalldata } from '../packages/chain/src/transaction-intent-worker';
 import { HttpEnvelopeEncryptionProvider, HttpMalwareScanner, createProductionKycProviders } from '../packages/infrastructure/src/secure-kyc';
+import { ADMIN_BOOTSTRAP_CONFIRMATION, parseAdminBootstrapArgs } from '../packages/operations/src/admin-bootstrap';
 
 describe('integration defect regressions', () => {
   it('uses the four-field deployed EIP-712 domain and rejects mainnet domains', () => {
@@ -25,6 +26,12 @@ describe('integration defect regressions', () => {
     expect(dto).not.toHaveProperty('signedTransaction');
     expect(dto).not.toHaveProperty('signed_transaction');
     expect(dto).not.toHaveProperty('payload');
+  });
+
+  it('requires an exact Privy user ID and explicit admin bootstrap confirmation', () => {
+    expect(parseAdminBootstrapArgs(['--privy-user-id', 'did:privy:abc123', '--confirm', ADMIN_BOOTSTRAP_CONFIRMATION])).toEqual({ privyUserId: 'did:privy:abc123', confirmation: ADMIN_BOOTSTRAP_CONFIRMATION });
+    expect(() => parseAdminBootstrapArgs(['--privy-user-id', 'did:privy:abc123'])).toThrow('EXPLICIT_BOOTSTRAP_CONFIRMATION_REQUIRED');
+    expect(() => parseAdminBootstrapArgs(['--privy-user-id', 'not-a-privy-id', '--confirm', ADMIN_BOOTSTRAP_CONFIRMATION])).toThrow('PRIVY_USER_ID_REQUIRED');
   });
 
   it('replays surviving canonical order events after a reorg, including both dispute outcomes', () => {

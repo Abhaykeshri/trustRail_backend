@@ -16,6 +16,7 @@
     "start:worker": "node dist/apps/workers/src/main.js",
     "build:migrate": "tsc -p packages/db/tsconfig.json",
     "env:check": "tsx scripts/env-check.ts",
+    "admin:bootstrap": "tsx scripts/admin-bootstrap.ts",
     "infra:check": "tsx scripts/infra-check.ts",
     "chain:preflight": "tsx scripts/chain-preflight.ts",
     "chain:verify-signers": "tsx scripts/verify-signers.ts",

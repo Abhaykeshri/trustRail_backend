@@ -101,6 +101,7 @@
 - [x] Fee event ordering: all canonical `TimelockCallExecuted` logs in a receipt are checked against proxy target, operation ID, exact `setFeeBps` calldata and matching `FeeUpdated` value, regardless of index order; only an approved matching proposal is confirmed. Reorg rollback removes affected checkpoints and restores fee/admission/intent/dispute/order state from surviving canonical events.
 - [x] Regression evidence: `tests/integration-fixes.test.ts` now includes the public intent DTO secret-boundary regression; final complete suite result is 45/45, with typecheck, lint and builds passing.
 - [ ] Coverage remains below the requested 95% critical-line / 90% critical-branch target: final `pnpm test:coverage` result is 40.22% lines/statements and 82.97% branches. Live Buyer/Seller/Admin E2E, authorized admission execution and broadcast remain BLOCKED; no credentials, role change or transaction was used.
+- [x] One-time admin bootstrap: `pnpm admin:bootstrap` requires an existing Privy user ID, direct Privy existence verification, PostgreSQL existence verification, exact operator confirmation, current TOTP MFA, and an atomic idempotent `ADMIN` + `APPROVED` update with an immutable audit event. It is CLI-only; no public self-promotion route or default password exists. Regression parser tests pass; no real account was promoted during verification.
 
 ## Verification evidence
 

@@ -109,6 +109,20 @@ export class UserRepository {
   async byId(userId: string) { const rows = await this.db.select().from(users).where(eq(users.id, userId)).limit(1); return rows[0] ?? null; }
   async list(limit = 100) { return this.db.select({ id: users.id, role: users.role, status: users.status, riskTier: users.riskTier, authVersion: users.authVersion, createdAt: users.createdAt }).from(users).orderBy(desc(users.createdAt)).limit(limit); }
   async setStatus(userId: string, status: string, actorId: string | null = null) { return this.db.transaction(async (tx: Database) => { const rows = await tx.update(users).set({ status, authVersion: sql`${users.authVersion} + 1`, updatedAt: new Date() }).where(eq(users.id, userId)).returning(); const user = rows[0] ?? null; if (user) { await appendOutbox(tx, 'UserStatusChanged', user.id, user.authVersion, { userId: user.id, status }); if (status !== 'APPROVED') await queueAdmissionUpdates(tx, userId, actorId, false, 'USER_STATUS_CHANGED'); } return user; }); }
+  async bootstrapAdmin(userId: string, requestId: string) {
+    return this.db.transaction(async (tx: Database) => {
+      const changed = await tx.update(users).set({ role: 'ADMIN', status: 'APPROVED', authVersion: sql`${users.authVersion} + 1`, updatedAt: new Date() }).where(and(eq(users.id, userId), or(ne(users.role, 'ADMIN'), ne(users.status, 'APPROVED')))).returning();
+      if (!changed[0]) {
+        const existing = await tx.select().from(users).where(eq(users.id, userId)).limit(1);
+        if (!existing[0]) throw new Error('USER_NOT_FOUND');
+        return { user: existing[0], changed: false };
+      }
+      const user = changed[0];
+      await appendOutbox(tx, 'AdminBootstrapped', user.id, user.authVersion, { userId: user.id, status: 'APPROVED', role: 'ADMIN' });
+      await tx.insert(auditEvents).values({ actorId: null, action: 'ADMIN_BOOTSTRAP', target: user.id, reason: 'Explicit CLI bootstrap', requestId, metadata: { privySubject: user.privySubject, role: 'ADMIN', status: 'APPROVED' } });
+      return { user, changed: true };
+    });
+  }
 }
 export class WalletRepository {
   constructor(private readonly db: Database) {}
