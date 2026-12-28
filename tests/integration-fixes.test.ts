@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { Interface } from 'ethers';
 import { normalizedTxHashes, trustRailEip712Domain, prepareAdmissionSignerGovernance } from '../packages/chain/src';
-import { feeExecutionMatches, replayCanonicalOrderState } from '../packages/db/src/repositories';
+import { feeExecutionMatches, publicTransactionIntent, replayCanonicalOrderState } from '../packages/db/src/repositories';
 import { encodeIntentCalldata } from '../packages/chain/src/transaction-intent-worker';
 import { HttpEnvelopeEncryptionProvider, HttpMalwareScanner, createProductionKycProviders } from '../packages/infrastructure/src/secure-kyc';
 
@@ -15,6 +15,16 @@ describe('integration defect regressions', () => {
     expect(normalizedTxHashes({ tx_hashes: ['0xabc', 4] })).toEqual(['0xabc']);
     expect(normalizedTxHashes({ txHashes: ['0xdef'] })).toEqual(['0xdef']);
     expect(normalizedTxHashes({ tx_hashes: null })).toEqual([]);
+  });
+
+  it('returns only the public transaction-intent DTO and never signer or signed payload fields', () => {
+    const dto = publicTransactionIntent({ id: 'intent-1', action: 'SET_ADMISSION', status: 'SUBMITTED', tx_hashes: ['0xabc'], signer_ref: 'ADMISSION_ROLE', signed_transaction: '0xdeadbeef', payload: { walletAddress: '0xsecret' }, lease_until: new Date(), fence: 4 });
+    expect(dto).toMatchObject({ id: 'intent-1', action: 'SET_ADMISSION', status: 'SUBMITTED', txHashes: ['0xabc'] });
+    expect(dto).not.toHaveProperty('signerRef');
+    expect(dto).not.toHaveProperty('signer_ref');
+    expect(dto).not.toHaveProperty('signedTransaction');
+    expect(dto).not.toHaveProperty('signed_transaction');
+    expect(dto).not.toHaveProperty('payload');
   });
 
   it('replays surviving canonical order events after a reorg, including both dispute outcomes', () => {

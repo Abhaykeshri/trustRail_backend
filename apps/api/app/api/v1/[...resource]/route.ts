@@ -2,7 +2,7 @@ import { z } from 'zod';
 import { requestId } from '@trustrail/observability';
 import { authenticateRequest } from '@trustrail/auth/request-auth';
 import { authorize } from '@trustrail/identity/identity';
-import { createDatabase, CaseRepository, EvidenceRepository, FeeRepository, IdempotencyRepository, KycRepository, ListingRepository, MessageRepository, NegotiationRepository, NotificationRepository, OrderRepository, UserRepository, WalletRepository, AuditRepository, TxIntentRepository } from '@trustrail/db';
+import { createDatabase, CaseRepository, EvidenceRepository, FeeRepository, IdempotencyRepository, KycRepository, ListingRepository, MessageRepository, NegotiationRepository, NotificationRepository, OrderRepository, UserRepository, WalletRepository, AuditRepository, TxIntentRepository, publicTransactionIntent } from '@trustrail/db';
 import { wallets } from '@trustrail/db';
 import { and, eq } from 'drizzle-orm';
 import { sanitizeMessage } from '../../../../../../packages/messaging/src/messaging';
@@ -136,7 +136,7 @@ async function execute(request: Request, resource: string[]) {
       if (resource[1] === 'activity' && request.method === 'GET') {
         const ordersForUser = await new OrderRepository(db).forActor(actor.userId);
         const intents = await db.select().from(txIntents).where(eq(txIntents.actorId, actor.userId)).orderBy(txIntents.createdAt);
-        return safeResponse({ orders: ordersForUser, transactionIntents: intents });
+        return safeResponse({ orders: ordersForUser, transactionIntents: intents.map(publicTransactionIntent) });
       }
       if (resource[1] === 'deposit' && resource[2] === 'intent' && request.method === 'POST') {
         authorize(actor, ['USER'], true); const input = walletIntentInput.parse(await body(request)); const wallet = await walletRepository.owned(actor.userId, input.walletId); if (!wallet) throw new Error('FORBIDDEN'); if (input.asset === 'ETH') throw new Error('NATIVE_ETH_NOT_SUPPORTED_BY_ESCROW_ABI');
@@ -258,7 +258,7 @@ async function execute(request: Request, resource: string[]) {
         }
         if (action === 'cancel') {
           if (!isBuyer) throw new Error('ONLY_BUYER_CAN_CANCEL');
-          const result = await repository.requestChainAction(order.id, input.expectedVersion, ['PENDING','LOCKED'], 'CANCEL_PENDING', 'CANCEL_UNPAID', { execution: 'USER_SIGNED', walletAddress: (await db.select().from(wallets).where(eq(wallets.id, order.buyerWalletId)).limit(1))[0]?.address, functionName: 'cancelUnpaid', args: [order.orderId] }, actor.userId);
+          const result = await repository.requestChainAction(order.id, input.expectedVersion, ['LOCKED'], 'CANCEL_PENDING', 'CANCEL_UNPAID', { execution: 'USER_SIGNED', walletAddress: (await db.select().from(wallets).where(eq(wallets.id, order.buyerWalletId)).limit(1))[0]?.address, functionName: 'cancelUnpaid', args: [order.orderId] }, actor.userId);
           return await finish(safeResponse(result, { status: 202 }));
         }
         if (action === 'release') {
@@ -270,7 +270,7 @@ async function execute(request: Request, resource: string[]) {
         if (action === 'dispute') {
           if (!isBuyer && !isSeller) throw new Error('ONLY_PARTICIPANT_CAN_DISPUTE'); if (!input.evidenceCommitment) throw new Error('DISPUTE_EVIDENCE_COMMITMENT_REQUIRED');
           const walletAddress = (await db.select().from(wallets).where(eq(wallets.id, isBuyer ? order.buyerWalletId : order.sellerWalletId)).limit(1))[0]?.address;
-          const result = await repository.requestChainAction(order.id, input.expectedVersion, ['LOCKED','PAYMENT_MARKED','RELEASE_PENDING'], 'DISPUTE_PENDING', 'RAISE_DISPUTE', { execution: 'USER_SIGNED', walletAddress, functionName: 'raiseDispute', args: [order.orderId, input.evidenceCommitment] }, actor.userId);
+          const result = await repository.requestChainAction(order.id, input.expectedVersion, ['PAYMENT_MARKED'], 'DISPUTE_PENDING', 'RAISE_DISPUTE', { execution: 'USER_SIGNED', walletAddress, functionName: 'raiseDispute', args: [order.orderId, input.evidenceCommitment] }, actor.userId);
           return await finish(safeResponse(result, { status: 202 }));
         }
       }
@@ -284,7 +284,7 @@ async function execute(request: Request, resource: string[]) {
         if (receipt?.status === 0) await repository.revertUserByHash(latestHash);
         else if (receipt?.status === 1) { const block = await provider.getBlock(receipt.blockNumber); if (!block?.hash || block.hash.toLowerCase() !== receipt.blockHash.toLowerCase()) await repository.reorgByHash(latestHash); else if (await provider.getBlockNumber() - receipt.blockNumber + 1 >= config.CHAIN_CONFIRMATIONS) await repository.confirmUserByHash(latestHash); }
       }
-      return safeResponse(await repository.userIntent(resource[1], actor.userId));
+      return safeResponse(publicTransactionIntent(await repository.userIntent(resource[1], actor.userId)));
     }
     if (head === 'tx-intents' && resource[1] && resource[2] === 'hash' && request.method === 'POST') {
       const input = txHashInput.parse(await body(request)); const repository = new TxIntentRepository(db); const intent = await repository.userIntent(resource[1], actor.userId);
@@ -294,7 +294,7 @@ async function execute(request: Request, resource: string[]) {
       const encoded = encodeIntentCalldata(String(intent.action), intent.payload as Record<string, unknown>);
       if (tx.data.toLowerCase() !== encoded.data.toLowerCase()) throw new Error('USER_TRANSACTION_CALLDATA_MISMATCH');
       const saved = await repository.submitUserHash(intent.id, actor.userId, input.txHash); if (!saved) throw new Error('TX_INTENT_STATE_CONFLICT');
-      return await finish(safeResponse(saved, { status: 202 }));
+      return await finish(safeResponse(publicTransactionIntent(saved), { status: 202 }));
     }
     if (head === 'notifications' && request.method === 'GET') return safeResponse(await new NotificationRepository(db).forRecipient(actor.userId));
     if (head === 'notifications' && resource[1] && resource[2] === 'read' && request.method === 'POST') return await finish(safeResponse(await new NotificationRepository(db).markRead(resource[1], actor.userId)));
@@ -308,9 +308,9 @@ async function execute(request: Request, resource: string[]) {
     if (head === 'cases' && resource[1] && resource[2] === 'timeline' && request.method === 'GET') { authorize(actor, ['USER','ADMIN','SUPPORT','REVIEWER'], false); const found = await new CaseRepository(db).byId(resource[1]); if (!found || (actor.role === 'USER' && found.reporterId !== actor.userId && found.subjectId !== actor.userId)) throw new Error('FORBIDDEN'); return safeResponse(await new AuditRepository(db).forTarget(found.id)); }
     if (head === 'admin' && resource[1] === 'fees' && resource[2] === 'proposals' && resource[3] && resource[4] === 'decide' && request.method === 'POST') { authorize(actor, ['ADMIN'], false); const input = z.object({ stepUp: z.literal(true), status: z.enum(['APPROVED','REJECTED']), approvalRef: z.string().min(8) }).strict().parse(await body(request)); await requireDistributedStepUp(input.stepUp, request.headers.get('x-step-up-code') ?? undefined, loadEnvironment().ADMIN_MFA_SECRET, actor.userId, securityRedis()); const result = await new FeeRepository(db).decide(resource[3], input.status, input.approvalRef); await new AuditRepository(db).append({ actorId: actor.userId, action: 'FEE_PROPOSAL_DECIDED', target: resource[3], requestId: requestId(request.headers), reason: input.approvalRef, metadata: { status: input.status } }); return await finish(safeResponse(result)); }
     if (head === 'admin' && resource[1] === 'fees' && resource[2] === 'proposals' && !resource[3]) { authorize(actor, ['ADMIN'], false); const fees = new FeeRepository(db); if (request.method === 'GET') return safeResponse(await fees.proposals()); if (request.method === 'POST') { const input = feeInput.parse(await body(request)); const config = loadEnvironment(); const proposalSalt = randomUUID(); const governance = prepareFeeGovernance(input.requestedRateBps, config, proposalSalt); const proposal = await fees.create({ proposerId: actor.userId, requestedRateBps: input.requestedRateBps, requestedCapRaw: input.requestedCapRaw ? BigInt(input.requestedCapRaw) : undefined, timelockOperation: governance.operationId, timelockSalt: governance.salt }); return await finish(safeResponse({ proposal, governance }, { status: 201 })); } }
-    if (head === 'admin' && resource[1] === 'partners' && resource[3] === 'suspend' && request.method === 'POST') { authorize(actor, ['ADMIN'], false); const targetId = resource[2]; const input = z.object({ stepUp: z.literal(true), reason: z.string().min(10).max(500) }).strict().parse(await body(request)); await requireDistributedStepUp(input.stepUp, request.headers.get('x-step-up-code') ?? undefined, loadEnvironment().ADMIN_MFA_SECRET, actor.userId, securityRedis()); const target = await new UserRepository(db).suspend(targetId); if (!target) throw new Error('USER_NOT_FOUND'); await new AuditRepository(db).append({ actorId: actor.userId, action: 'ADMIN_PARTNER_SUSPENDED', target: targetId, reason: input.reason, requestId: requestId(request.headers) }); return await finish(safeResponse({ status: target.status, authVersion: target.authVersion })); }
+    if (head === 'admin' && resource[1] === 'partners' && resource[3] === 'suspend' && request.method === 'POST') { authorize(actor, ['ADMIN'], false); const targetId = resource[2]; const input = z.object({ stepUp: z.literal(true), reason: z.string().min(10).max(500) }).strict().parse(await body(request)); await requireDistributedStepUp(input.stepUp, request.headers.get('x-step-up-code') ?? undefined, loadEnvironment().ADMIN_MFA_SECRET, actor.userId, securityRedis()); const target = await new UserRepository(db).setStatus(targetId, 'SUSPENDED', actor.userId); if (!target) throw new Error('USER_NOT_FOUND'); await new AuditRepository(db).append({ actorId: actor.userId, action: 'ADMIN_PARTNER_SUSPENDED', target: targetId, reason: input.reason, requestId: requestId(request.headers) }); return await finish(safeResponse({ status: target.status, authVersion: target.authVersion })); }
     if (head === 'admin' && resource[1] === 'users' && !resource[2] && request.method === 'GET') { authorize(actor, ['ADMIN'], false); return safeResponse(await new UserRepository(db).list()); }
-    if (head === 'admin' && resource[1] === 'users' && resource[2] && resource[3] === 'status' && request.method === 'POST') { authorize(actor, ['ADMIN'], false); const input = z.object({ stepUp: z.literal(true), status: z.enum(['PENDING','APPROVED','SUSPENDED']), reason: z.string().min(10).max(500) }).strict().parse(await body(request)); await requireDistributedStepUp(input.stepUp, request.headers.get('x-step-up-code') ?? undefined, loadEnvironment().ADMIN_MFA_SECRET, actor.userId, securityRedis()); const target = await new UserRepository(db).setStatus(resource[2], input.status); if (!target) throw new Error('USER_NOT_FOUND'); await new AuditRepository(db).append({ actorId: actor.userId, action: 'ADMIN_USER_STATUS_CHANGED', target: resource[2], reason: input.reason, requestId: requestId(request.headers), metadata: { status: input.status } }); return await finish(safeResponse({ id: target.id, status: target.status, authVersion: target.authVersion })); }
+    if (head === 'admin' && resource[1] === 'users' && resource[2] && resource[3] === 'status' && request.method === 'POST') { authorize(actor, ['ADMIN'], false); const input = z.object({ stepUp: z.literal(true), status: z.enum(['PENDING','APPROVED','SUSPENDED']), reason: z.string().min(10).max(500) }).strict().parse(await body(request)); await requireDistributedStepUp(input.stepUp, request.headers.get('x-step-up-code') ?? undefined, loadEnvironment().ADMIN_MFA_SECRET, actor.userId, securityRedis()); const target = await new UserRepository(db).setStatus(resource[2], input.status, actor.userId); if (!target) throw new Error('USER_NOT_FOUND'); await new AuditRepository(db).append({ actorId: actor.userId, action: 'ADMIN_USER_STATUS_CHANGED', target: resource[2], reason: input.reason, requestId: requestId(request.headers), metadata: { status: input.status } }); return await finish(safeResponse({ id: target.id, status: target.status, authVersion: target.authVersion })); }
     return safeResponse({ code: 'ROUTE_NOT_IMPLEMENTED', message: 'This route requires a service adapter not available in the current environment', requestId: requestId(request.headers) }, { status: 501 });
   } catch (error) { if (idem && idempotencyKey && claimed) { try { await idem.release(actor.userId, operation, idempotencyKey); } catch { /* lease expiry remains the fallback recovery */ } } throw error; } finally { if (!streamOwnsPool) await pool.end(); }
 }

@@ -33,6 +33,10 @@ export async function processTransactionIntents(db: any, approval: string, sourc
       const hashes = normalizedTxHashes(intent);
       const previousHash = hashes.at(-1);
       const isAdmission = (intent.payload as Record<string, unknown>)?.execution === 'ADMISSION_ROLE';
+      if (isAdmission && !(await repository.admissionIntentAuthorized(intent))) {
+        await repository.markFailed(intent.id, Number(intent.fence), new Date(), true);
+        continue;
+      }
       if (typeof previousHash === 'string') {
         const recovered = await inspectRelayerTransaction(previousHash, source);
         if (recovered.status === 'CONFIRMED') {
@@ -57,7 +61,7 @@ export async function processTransactionIntents(db: any, approval: string, sourc
         // not create a second transaction with the same business intent.
         if (recovered.status === 'UNKNOWN') throw new Error('TX_INTENT_OUTCOME_UNKNOWN_NO_RESIGN');
       }
-      if (typeof intent.signed_transaction === 'string' && intent.status !== 'PENDING') {
+      if (typeof intent.signed_transaction === 'string') {
         const result = isAdmission ? await broadcastSignedAdmissionRoleTransaction(intent.signed_transaction, approval, source) : await broadcastSignedRelayerTransaction(intent.signed_transaction, approval, source);
         const submitted = await repository.markSubmitted(intent.id, Number(intent.fence), result.hash);
         if (!submitted) throw new Error('TX_INTENT_FENCE_LOST');

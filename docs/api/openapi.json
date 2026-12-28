@@ -1967,6 +1967,58 @@
         }
       }
     },
+    "/v1/tx-intents/{id}": {
+      "get": {
+        "description": "Authentication: Privy bearer token. Authorization is enforced server-side from the token subject and PostgreSQL user record. Read an actor-owned transaction intent and reconcile confirmed, reverted or reorged user-signed receipts.",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Transaction intent status",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Json"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "422": {
+            "$ref": "#/components/responses/Validation"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "501": {
+            "$ref": "#/components/responses/NotImplemented"
+          }
+        }
+      }
+    },
     "/v1/tx-intents/{id}/hash": {
       "post": {
         "description": "Submit and validate a user-signed Sepolia transaction hash against the persisted intent calldata, actor wallet and EscrowManager destination.",

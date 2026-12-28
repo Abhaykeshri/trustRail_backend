@@ -7,6 +7,34 @@ type Database = { select: any; insert: any; update: any; delete: any; execute: a
 async function appendOutbox(db: Database, eventType: string, aggregateId: string | null, aggregateVersion: number | null, payload: Record<string, unknown>) {
   await db.insert(outbox).values({ aggregateId, aggregateVersion, eventType, payload });
 }
+export function publicTransactionIntent(intent: any) {
+  return {
+    id: intent?.id,
+    action: intent?.action,
+    orderId: intent?.orderId ?? intent?.order_id ?? null,
+    status: intent?.status,
+    txHashes: Array.isArray(intent?.txHashes) ? intent.txHashes.filter((value: unknown): value is string => typeof value === 'string') :
+      (Array.isArray(intent?.tx_hashes) ? intent.tx_hashes.filter((value: unknown): value is string => typeof value === 'string') : []),
+    nonce: intent?.nonce ?? null,
+    attempts: intent?.attempts ?? 0,
+    createdAt: intent?.createdAt ?? intent?.created_at ?? null,
+    updatedAt: intent?.updatedAt ?? intent?.updated_at ?? null
+  };
+}
+function admissionPayload(wallet: any, approved: boolean, source: string, caseId: string | null = null, revision: number | null = null) {
+  return { execution: 'ADMISSION_ROLE', functionName: 'setAdmission', args: [wallet.address, approved], walletAddress: wallet.address, chainId: wallet.chainId, approvedKycCaseId: caseId, approvedRevision: revision, source };
+}
+async function queueAdmissionUpdates(tx: Database, userId: string, actorId: string | null, approved: boolean, source: string, caseId: string | null = null, revision: number | null = null) {
+  const userWallets = await tx.select().from(wallets).where(and(eq(wallets.userId, userId), eq(wallets.chainId, 11155111)));
+  for (const wallet of userWallets) {
+    const payload = admissionPayload(wallet, approved, source, caseId, revision);
+    const duplicate = await tx.select({ id: txIntents.id }).from(txIntents).where(and(eq(txIntents.action, 'SET_ADMISSION'), eq(txIntents.signerRef, 'ADMISSION_ROLE'), sql`${txIntents.payload}->>'walletAddress' = ${wallet.address}`, sql`${txIntents.payload}->>'approved' = ${String(approved)}`, sql`${txIntents.payload}->>'source' = ${source}`, sql`${txIntents.status} IN ('PENDING','PROCESSING','SIGNED','SUBMITTED')`)).limit(1);
+    if (duplicate.length) continue;
+    const payloadHash = `0x${createHash('sha256').update(JSON.stringify(payload)).digest('hex')}`;
+    const intent = await tx.insert(txIntents).values({ actorId, action: 'SET_ADMISSION', payloadHash, payload, signerRef: 'ADMISSION_ROLE', status: 'PENDING', txHashes: [] }).returning();
+    await appendOutbox(tx, 'AdmissionUpdateRequested', wallet.id, revision ?? 0, { intentId: intent[0]?.id, walletId: wallet.id, wallet: wallet.address, approved, source, caseId });
+  }
+}
 export function canonicalDisputeDigest(caseId: string, orderId: string, decisionVersion: number, releaseToBuyer: boolean, orderStateVersion: number) {
   return keccak256(toUtf8Bytes(['trustrail-dispute-v1', caseId, orderId, String(decisionVersion), releaseToBuyer ? 'release' : 'refund', String(orderStateVersion)].join('|')));
 }
@@ -80,7 +108,7 @@ export class UserRepository {
   async suspend(userId: string) { return this.setStatus(userId, 'SUSPENDED'); }
   async byId(userId: string) { const rows = await this.db.select().from(users).where(eq(users.id, userId)).limit(1); return rows[0] ?? null; }
   async list(limit = 100) { return this.db.select({ id: users.id, role: users.role, status: users.status, riskTier: users.riskTier, authVersion: users.authVersion, createdAt: users.createdAt }).from(users).orderBy(desc(users.createdAt)).limit(limit); }
-  async setStatus(userId: string, status: string) { return this.db.transaction(async (tx: Database) => { const rows = await tx.update(users).set({ status, authVersion: sql`${users.authVersion} + 1`, updatedAt: new Date() }).where(eq(users.id, userId)).returning(); const user = rows[0] ?? null; if (user) await appendOutbox(tx, 'UserStatusChanged', user.id, user.authVersion, { userId: user.id, status }); return user; }); }
+  async setStatus(userId: string, status: string, actorId: string | null = null) { return this.db.transaction(async (tx: Database) => { const rows = await tx.update(users).set({ status, authVersion: sql`${users.authVersion} + 1`, updatedAt: new Date() }).where(eq(users.id, userId)).returning(); const user = rows[0] ?? null; if (user) { await appendOutbox(tx, 'UserStatusChanged', user.id, user.authVersion, { userId: user.id, status }); if (status !== 'APPROVED') await queueAdmissionUpdates(tx, userId, actorId, false, 'USER_STATUS_CHANGED'); } return user; }); }
 }
 export class WalletRepository {
   constructor(private readonly db: Database) {}
@@ -112,16 +140,9 @@ export class KycRepository {
       await tx.update(users).set({ status: decision === 'APPROVED' ? 'APPROVED' : 'REJECTED', authVersion: sql`${users.authVersion} + 1`, updatedAt: new Date() }).where(eq(users.id, rows[0].userId));
       await tx.insert(outbox).values({ aggregateId: rows[0].id, aggregateVersion: expectedRevision, eventType: 'KycReviewed', payload: { caseId: rows[0].id, userId: rows[0].userId, decision, revision: expectedRevision } });
       if (decision === 'APPROVED') {
-        const approvedWallets = await tx.select().from(wallets).where(eq(wallets.userId, rows[0].userId));
-        for (const wallet of approvedWallets.filter((item: any) => item.chainId === 11155111)) {
-          const payload = { execution: 'ADMISSION_ROLE', functionName: 'setAdmission', args: [wallet.address, true], walletAddress: wallet.address, chainId: wallet.chainId, approvedKycCaseId: rows[0].id, approvedRevision: expectedRevision };
-          const payloadHash = `0x${createHash('sha256').update(JSON.stringify(payload)).digest('hex')}`;
-          const existing = await tx.select({ id: txIntents.id }).from(txIntents).where(and(eq(txIntents.action, 'SET_ADMISSION'), eq(txIntents.actorId, reviewerId), sql`${txIntents.payload}->>'approvedKycCaseId' = ${rows[0].id}`, sql`${txIntents.payload}->>'walletAddress' = ${wallet.address}`)).limit(1);
-          if (!existing.length) {
-            const intent = await tx.insert(txIntents).values({ actorId: reviewerId, action: 'SET_ADMISSION', payloadHash, payload, signerRef: 'ADMISSION_ROLE', status: 'PENDING', txHashes: [] }).returning();
-            await appendOutbox(tx, 'AdmissionUpdateRequested', wallet.id, expectedRevision, { intentId: intent[0]?.id, walletId: wallet.id, wallet: wallet.address, approved: true, caseId: rows[0].id });
-          }
-        }
+        await queueAdmissionUpdates(tx, rows[0].userId, reviewerId, true, 'KYC_APPROVED', rows[0].id, expectedRevision);
+      } else {
+        await queueAdmissionUpdates(tx, rows[0].userId, reviewerId, false, 'KYC_REJECTED', rows[0].id, expectedRevision);
       }
       return rows[0];
     });
@@ -261,7 +282,7 @@ export class OrderRepository {
   async forActor(userId: string) { return this.db.select({ order: orders }).from(orders).innerJoin(wallets, or(eq(orders.buyerWalletId, wallets.id), eq(orders.sellerWalletId, wallets.id))).where(eq(wallets.userId, userId)).orderBy(desc(orders.createdAt)); }
   async create(input: any) { return this.db.transaction(async (tx: Database) => { const rows = await tx.insert(orders).values(input).returning(); const item = rows[0]; await appendOutbox(tx, 'OrderCreated', item.id, item.stateVersion, { orderId: item.id, chainOrderId: item.orderId, offerId: item.offerId }); return item; }); }
   async transition(id: string, expectedVersion: number, from: string[], to: string) { const rows = await this.db.update(orders).set({ chainState: to, stateVersion: sql`${orders.stateVersion} + 1`, updatedAt: new Date() }).where(and(eq(orders.id, id), eq(orders.stateVersion, expectedVersion), inArray(orders.chainState, from))).returning(); if (!rows[0]) throw new Error('STALE_OR_INVALID_ORDER_STATE'); return rows[0]; }
-  async expireDue(now = new Date()) { return this.db.transaction(async (tx: Database) => { const due = await tx.select({ order: orders, offer: offers, negotiation: negotiations }).from(orders).innerJoin(offers, eq(orders.offerId, offers.id)).innerJoin(negotiations, eq(offers.negotiationId, negotiations.id)).where(and(inArray(orders.chainState, ['PENDING', 'LOCKED']), sql`${orders.deadline} IS NOT NULL AND ${orders.deadline} <= ${now}`)); const expired = []; for (const row of due) { const changed = await new OrderRepository(tx).transition(row.order.id, row.order.stateVersion, ['PENDING', 'LOCKED'], 'EXPIRY_PENDING'); const payload = { execution: 'RELAYER', functionName: 'expireOrder', args: [row.order.orderId], orderId: row.order.orderId, listingId: row.negotiation.listingId, amountRaw: row.order.netRaw.toString() }; const payloadHash = `0x${createHash('sha256').update(JSON.stringify({ action: 'EXPIRE_ORDER', payload })).digest('hex')}`; const intent = await tx.insert(txIntents).values({ action: 'EXPIRE_ORDER', orderId: row.order.id, payloadHash, payload, status: 'PENDING', txHashes: [] }).returning(); await tx.insert(outbox).values({ aggregateId: row.order.id, aggregateVersion: changed.stateVersion, eventType: 'OrderExpiryRequested', payload: { orderId: row.order.id, intentId: intent[0]?.id } }); expired.push(changed); } return expired; }); }
+  async expireDue(now = new Date()) { return this.db.transaction(async (tx: Database) => { const due = await tx.select({ order: orders, offer: offers, negotiation: negotiations }).from(orders).innerJoin(offers, eq(orders.offerId, offers.id)).innerJoin(negotiations, eq(offers.negotiationId, negotiations.id)).where(and(eq(orders.chainState, 'LOCKED'), sql`${orders.deadline} IS NOT NULL AND ${orders.deadline} <= ${now}`)); const expired = []; for (const row of due) { const changed = await new OrderRepository(tx).transition(row.order.id, row.order.stateVersion, ['LOCKED'], 'EXPIRY_PENDING'); const payload = { execution: 'RELAYER', functionName: 'expireOrder', args: [row.order.orderId], orderId: row.order.orderId, listingId: row.negotiation.listingId, amountRaw: row.order.netRaw.toString(), previousChainState: row.order.chainState }; const payloadHash = `0x${createHash('sha256').update(JSON.stringify({ action: 'EXPIRE_ORDER', payload })).digest('hex')}`; const intent = await tx.insert(txIntents).values({ action: 'EXPIRE_ORDER', orderId: row.order.id, payloadHash, payload, status: 'PENDING', txHashes: [] }).returning(); await tx.insert(outbox).values({ aggregateId: row.order.id, aggregateVersion: changed.stateVersion, eventType: 'OrderExpiryRequested', payload: { orderId: row.order.id, intentId: intent[0]?.id } }); expired.push(changed); } return expired; }); }
   async createReserved(listingId: string, amount: bigint, input: any, expectedListingRevision?: number) { return this.db.transaction(async (tx: Database) => { await new ListingRepository(tx).reserve(listingId, amount, expectedListingRevision); return new OrderRepository(tx).create(input); }); }
   async ensureSigningNonces(id: string) {
     return this.db.transaction(async (tx: Database) => {
@@ -285,8 +306,9 @@ export class OrderRepository {
       if (!current || current.stateVersion !== expectedVersion || !from.includes(current.chainState)) throw new Error('STALE_OR_INVALID_ORDER_STATE');
       const changed = await tx.update(orders).set({ chainState: pendingState, stateVersion: sql`${orders.stateVersion} + 1`, updatedAt: new Date() }).where(and(eq(orders.id, id), eq(orders.stateVersion, expectedVersion), inArray(orders.chainState, from))).returning();
       if (!changed[0]) throw new Error('STALE_OR_INVALID_ORDER_STATE');
-      const payloadHash = `0x${createHash('sha256').update(JSON.stringify({ orderId: id, action, payload })).digest('hex')}`;
-      const intent = await tx.insert(txIntents).values({ actorId, action, orderId: id, payloadHash, payload, status: payload.execution === 'USER_SIGNED' ? 'USER_SIGNED' : 'PENDING', txHashes: [] }).returning();
+      const intentPayload = { ...payload, previousChainState: current.chainState };
+      const payloadHash = `0x${createHash('sha256').update(JSON.stringify({ orderId: id, action, payload: intentPayload })).digest('hex')}`;
+      const intent = await tx.insert(txIntents).values({ actorId, action, orderId: id, payloadHash, payload: intentPayload, status: payload.execution === 'USER_SIGNED' ? 'USER_SIGNED' : 'PENDING', txHashes: [] }).returning();
       await tx.insert(outbox).values({ aggregateId: id, aggregateVersion: changed[0].stateVersion, eventType: 'OrderActionRequested', payload: { orderId: id, action, state: changed[0].chainState, intentId: intent[0]?.id } });
       return { order: changed[0], intent: intent[0] };
     });
@@ -319,22 +341,43 @@ export class OutboxRepository {
 export class TxIntentRepository {
   constructor(private readonly db: Database) {}
   async userIntent(id: string, actorId: string) { const rows = await this.db.select().from(txIntents).where(and(eq(txIntents.id, id), eq(txIntents.actorId, actorId))).limit(1); return rows[0] ?? null; }
+  async admissionIntentAuthorized(intent: any) {
+    const payload = (intent?.payload ?? {}) as Record<string, unknown>;
+    if (payload.execution !== 'ADMISSION_ROLE' || typeof payload.walletAddress !== 'string') return false;
+    const walletRows = await this.db.select({ wallet: wallets, user: users }).from(wallets).innerJoin(users, eq(wallets.userId, users.id)).where(and(eq(wallets.chainId, 11155111), eq(wallets.address, String(payload.walletAddress).toLowerCase()))).limit(1);
+    const current = walletRows[0]; if (!current) return false;
+    const approved = Array.isArray(payload.args) && payload.args[1] === true;
+    const caseId = typeof payload.approvedKycCaseId === 'string' ? payload.approvedKycCaseId : null;
+    const revision = payload.approvedRevision === null || payload.approvedRevision === undefined ? null : Number(payload.approvedRevision);
+    const casesForUser = await this.db.select().from(kycCases).where(eq(kycCases.userId, current.user.id)).orderBy(desc(kycCases.updatedAt)).limit(1);
+    const kyc = casesForUser[0];
+    if (approved) return current.user.status === 'APPROVED' && !!kyc && kyc.status === 'APPROVED' && (!caseId || kyc.id === caseId) && (revision === null || kyc.approvedRevision === revision);
+    return current.user.status !== 'APPROVED' || !kyc || kyc.status !== 'APPROVED' || (caseId !== null && kyc.id === caseId && revision !== null && kyc.approvedRevision !== revision);
+  }
+  private async restoreOrderForIntent(tx: Database, row: any) {
+    const payload = (row?.payload ?? {}) as Record<string, unknown>;
+    const previous = typeof payload.previousChainState === 'string' ? payload.previousChainState : null;
+    const orderId = row?.order_id ?? row?.orderId;
+    if (!previous || !orderId) return;
+    await tx.update(orders).set({ chainState: previous, stateVersion: sql`${orders.stateVersion} + 1`, updatedAt: new Date() }).where(and(eq(orders.id, orderId), sql`${orders.chainState} IN ('LOCK_PENDING','PAYMENT_PENDING','CANCEL_PENDING','RELEASE_PENDING','DISPUTE_PENDING')`));
+    await appendOutbox(tx, 'OrderActionRolledBack', orderId, null, { orderId, state: previous, intentId: row.id });
+  }
   async submitUserHash(id: string, actorId: string, txHash: string) {
     const result = await this.db.execute(sql`UPDATE tx_intents SET status = 'SUBMITTED', tx_hashes = COALESCE(tx_hashes, '[]'::jsonb) || ${JSON.stringify([txHash])}::jsonb WHERE id = ${id} AND actor_id = ${actorId} AND COALESCE(payload->>'execution','') = 'USER_SIGNED' AND status IN ('PENDING','USER_SIGNED','REORGED') RETURNING *`);
     return result.rows?.[0] ?? null;
   }
   async confirmUserByHash(txHash: string) { const result = await this.db.execute(sql`UPDATE tx_intents SET status = 'CONFIRMED', lease_until = NULL WHERE COALESCE(payload->>'execution','') = 'USER_SIGNED' AND status = 'SUBMITTED' AND tx_hashes @> ${JSON.stringify([txHash])}::jsonb RETURNING *`); return result.rows ?? []; }
-  async revertUserByHash(txHash: string) { const result = await this.db.execute(sql`UPDATE tx_intents SET status = 'REVERTED', lease_until = NULL WHERE COALESCE(payload->>'execution','') = 'USER_SIGNED' AND status = 'SUBMITTED' AND tx_hashes @> ${JSON.stringify([txHash])}::jsonb RETURNING *`); return result.rows ?? []; }
-  async reorgByHash(txHash: string) { const result = await this.db.execute(sql`UPDATE tx_intents SET status = CASE WHEN COALESCE(payload->>'execution','') = 'USER_SIGNED' THEN 'REORGED' ELSE 'PENDING' END, lease_until = NULL WHERE tx_hashes @> ${JSON.stringify([txHash])}::jsonb AND status IN ('SUBMITTED','CONFIRMED') RETURNING *`); return result.rows ?? []; }
+  async revertUserByHash(txHash: string) { return this.db.transaction(async (tx: Database) => { const result = await tx.execute(sql`UPDATE tx_intents SET status = 'REVERTED', lease_until = NULL WHERE COALESCE(payload->>'execution','') = 'USER_SIGNED' AND status = 'SUBMITTED' AND tx_hashes @> ${JSON.stringify([txHash])}::jsonb RETURNING *`); for (const row of result.rows ?? []) await this.restoreOrderForIntent(tx, row); return result.rows ?? []; }); }
+  async reorgByHash(txHash: string) { return this.db.transaction(async (tx: Database) => { const result = await tx.execute(sql`UPDATE tx_intents SET status = CASE WHEN COALESCE(payload->>'execution','') = 'USER_SIGNED' THEN 'REORGED' ELSE 'PENDING' END, lease_until = NULL WHERE tx_hashes @> ${JSON.stringify([txHash])}::jsonb AND status IN ('SUBMITTED','CONFIRMED') RETURNING *`); for (const row of result.rows ?? []) await this.restoreOrderForIntent(tx, row); return result.rows ?? []; }); }
   async claim(leaseMs = 30_000) { const result = await this.db.execute(sql`WITH candidates AS (SELECT id FROM tx_intents WHERE ((status IN ('PENDING','SIGNED','SUBMITTED')) OR (status = 'PROCESSING' AND lease_until IS NOT NULL AND lease_until <= now())) AND (lease_until IS NULL OR lease_until <= now()) AND COALESCE(payload->>'execution', 'RELAYER') IN ('RELAYER','ADMISSION_ROLE') ORDER BY created_at FOR UPDATE SKIP LOCKED LIMIT 25) UPDATE tx_intents SET status = 'PROCESSING', signer_ref = COALESCE(signer_ref, CASE WHEN payload->>'execution' = 'ADMISSION_ROLE' THEN 'ADMISSION_ROLE' ELSE 'RELAYER' END), lease_until = now() + (${leaseMs} * interval '1 millisecond'), attempts = attempts + 1, fence = fence + 1 WHERE id IN (SELECT id FROM candidates) RETURNING *`); return result.rows ?? []; }
   async reserveNonce(id: string, fence: number, nonce: number, signerRef = 'RELAYER') { const result = await this.db.execute(sql`UPDATE tx_intents SET nonce = ${nonce} WHERE id = ${id} AND fence = ${fence} AND status = 'PROCESSING' AND nonce IS NULL AND NOT EXISTS (SELECT 1 FROM tx_intents WHERE signer_ref = ${signerRef} AND nonce = ${nonce} AND status IN ('PROCESSING','SIGNED','SUBMITTED') AND id <> ${id}) RETURNING *`); return result.rows?.[0] ?? null; }
   async markSigned(id: string, fence: number, txHash: string, signedTransaction: string, nonce: number) { const result = await this.db.execute(sql`UPDATE tx_intents SET status = 'SIGNED', lease_until = NULL, signed_transaction = ${signedTransaction}, nonce = ${nonce}, tx_hashes = COALESCE(tx_hashes, '[]'::jsonb) || ${JSON.stringify([txHash])}::jsonb WHERE id = ${id} AND fence = ${fence} AND status = 'PROCESSING' RETURNING *`); return result.rows?.[0] ?? null; }
   async markSubmitted(id: string, fence: number, txHash: string) { const result = await this.db.execute(sql`UPDATE tx_intents SET status = 'SUBMITTED', lease_until = NULL, tx_hashes = COALESCE(tx_hashes, '[]'::jsonb) || ${JSON.stringify([txHash])}::jsonb WHERE id = ${id} AND fence = ${fence} AND status IN ('PROCESSING','SIGNED') RETURNING *`); return result.rows?.[0] ?? null; }
   async markRecoveredSubmitted(id: string, fence: number) { const result = await this.db.execute(sql`UPDATE tx_intents SET status = 'SUBMITTED', lease_until = NULL WHERE id = ${id} AND fence = ${fence} AND status IN ('PROCESSING','SIGNED') RETURNING *`); return result.rows?.[0] ?? null; }
   async markConfirmed(id: string, fence: number) { const result = await this.db.execute(sql`UPDATE tx_intents SET status = 'CONFIRMED', lease_until = NULL WHERE id = ${id} AND fence = ${fence} AND status IN ('PROCESSING','SUBMITTED') RETURNING *`); return result.rows?.[0] ?? null; }
-  async markReverted(id: string, fence: number) { const result = await this.db.execute(sql`UPDATE tx_intents SET status = 'REVERTED', lease_until = NULL WHERE id = ${id} AND fence = ${fence} AND status IN ('PROCESSING','SIGNED','SUBMITTED') RETURNING *`); return result.rows?.[0] ?? null; }
+  async markReverted(id: string, fence: number) { return this.db.transaction(async (tx: Database) => { const result = await tx.execute(sql`UPDATE tx_intents SET status = 'REVERTED', lease_until = NULL WHERE id = ${id} AND fence = ${fence} AND status IN ('PROCESSING','SIGNED','SUBMITTED') RETURNING *`); if (result.rows?.[0]) await this.restoreOrderForIntent(tx, result.rows[0]); return result.rows?.[0] ?? null; }); }
   async markRecoveredConfirmed(id: string, fence: number) { const result = await this.db.execute(sql`UPDATE tx_intents SET status = 'CONFIRMED', lease_until = NULL WHERE id = ${id} AND fence = ${fence} AND status IN ('PROCESSING','SIGNED','SUBMITTED') RETURNING *`); return result.rows?.[0] ?? null; }
-  async markFailed(id: string, fence: number, nextRunAt: Date, terminal = false) { const result = await this.db.execute(sql`UPDATE tx_intents SET status = ${terminal ? 'FAILED' : 'PENDING'}, lease_until = ${terminal ? null : nextRunAt} WHERE id = ${id} AND fence = ${fence} AND status IN ('PROCESSING','SIGNED') RETURNING *`); return result.rows?.[0] ?? null; }
+  async markFailed(id: string, fence: number, nextRunAt: Date, terminal = false) { return this.db.transaction(async (tx: Database) => { const result = await tx.execute(sql`UPDATE tx_intents SET status = ${terminal ? 'FAILED' : 'PENDING'}, lease_until = ${terminal ? null : nextRunAt} WHERE id = ${id} AND fence = ${fence} AND status IN ('PROCESSING','SIGNED') RETURNING *`); if (terminal && result.rows?.[0]) await this.restoreOrderForIntent(tx, result.rows[0]); return result.rows?.[0] ?? null; }); }
 }
 
 export class InboxRepository {
@@ -357,7 +400,8 @@ export class ChainRepository {
     const existing = await this.db.select().from(chainEvents).where(and(eq(chainEvents.chainId, input.chainId), eq(chainEvents.transactionHash, input.transactionHash), eq(chainEvents.logIndex, input.logIndex))).limit(1);
     if (existing[0]?.canonical) return null;
     if (existing[0]) {
-      const rows = await this.db.update(chainEvents).set({ blockNumber: input.blockNumber, blockHash: input.blockHash, eventName: input.eventName, orderId: (input as typeof input & { orderId?: string }).orderId, payload: input.payload, canonical: true, finalized: input.finalized }).where(eq(chainEvents.id, existing[0].id)).returning();
+      const incoming = input as typeof input & { orderId?: string; finalized?: boolean };
+      const rows = await this.db.update(chainEvents).set({ blockNumber: incoming.blockNumber, blockHash: incoming.blockHash, eventName: incoming.eventName, orderId: incoming.orderId, payload: incoming.payload, canonical: true, finalized: incoming.finalized }).where(eq(chainEvents.id, existing[0].id)).returning();
       return rows[0] ?? null;
     }
     const rows = await this.db.insert(chainEvents).values(input).returning(); return rows[0] ?? null;
@@ -374,16 +418,18 @@ export class ChainRepository {
     const event = input as typeof input & { orderId?: string }; let localOrderId: string | null = null;
     if (event.orderId) { const local = await tx.select({ id: orders.id }).from(orders).where(eq(orders.orderId, event.orderId)).limit(1); localOrderId = local[0]?.id ?? null; await repo.reconcileOrderWithin(tx, event.orderId, input.eventName, input.payload as Record<string, unknown>); }
     if (input.eventName === 'FeeUpdated' || input.eventName === 'TimelockCallExecuted') {
-      const executed = await tx.select({ payload: chainEvents.payload }).from(chainEvents).where(and(eq(chainEvents.transactionHash, input.transactionHash), eq(chainEvents.eventName, 'TimelockCallExecuted'), eq(chainEvents.canonical, true))).limit(1);
+      const executed = await tx.select({ id: chainEvents.id, payload: chainEvents.payload }).from(chainEvents).where(and(eq(chainEvents.transactionHash, input.transactionHash), eq(chainEvents.eventName, 'TimelockCallExecuted'), eq(chainEvents.canonical, true)));
       const feeEvent = await tx.select({ id: chainEvents.id, payload: chainEvents.payload }).from(chainEvents).where(and(eq(chainEvents.transactionHash, input.transactionHash), eq(chainEvents.eventName, 'FeeUpdated'), eq(chainEvents.canonical, true))).limit(1);
-      const execution = executed[0]?.payload as Record<string, unknown> | undefined; const fee = feeEvent[0]?.payload as Record<string, unknown> | undefined;
-      const operationId = typeof execution?.operationId === 'string' ? execution.operationId : null;
-      const target = typeof execution?.target === 'string' ? execution.target.toLowerCase() : null;
-      const data = typeof execution?.data === 'string' ? execution.data : null;
-      let requestedRate: number | null = null;
-      if (data) { try { const decoded = new Interface(['function setFeeBps(uint256)']).decodeFunctionData('setFeeBps', data); requestedRate = Number(decoded[0]); } catch { requestedRate = null; } }
-      if (operationId && target && target === String(process.env.SEPOLIA_PROXY ?? '').toLowerCase() && requestedRate !== null && fee && feeExecutionMatches({ ...execution, operationId }, fee, String(process.env.SEPOLIA_PROXY ?? ''), requestedRate)) {
-        await tx.update(feeProposals).set({ status: 'CONFIRMED', confirmedEventId: feeEvent[0]?.id ?? inserted.id }).where(and(eq(feeProposals.timelockOperation, operationId), eq(feeProposals.requestedRateBps, requestedRate), eq(feeProposals.status, 'APPROVED')));
+      const fee = feeEvent[0]?.payload as Record<string, unknown> | undefined;
+      if (fee) for (const executedEvent of executed) {
+        const execution = executedEvent.payload as Record<string, unknown>;
+        const operationId = typeof execution.operationId === 'string' ? execution.operationId : null;
+        const data = typeof execution.data === 'string' ? execution.data : null;
+        let requestedRate: number | null = null;
+        if (data) { try { const decoded = new Interface(['function setFeeBps(uint256)']).decodeFunctionData('setFeeBps', data); requestedRate = Number(decoded[0]); } catch { requestedRate = null; } }
+        if (operationId && requestedRate !== null && feeExecutionMatches({ ...execution, operationId }, fee, String(process.env.SEPOLIA_PROXY ?? ''), requestedRate)) {
+          await tx.update(feeProposals).set({ status: 'CONFIRMED', confirmedEventId: feeEvent[0]?.id ?? inserted.id }).where(and(eq(feeProposals.timelockOperation, operationId), eq(feeProposals.requestedRateBps, requestedRate), eq(feeProposals.status, 'APPROVED')));
+        }
       }
     }
     await repo.appendLedger(tx, inserted.id, input.transactionHash, input.logIndex, input.eventName, input.payload as Record<string, unknown>, localOrderId); return inserted;
@@ -393,6 +439,7 @@ export class ChainRepository {
     const ids = affected.map((event: any) => event.id); const orderIds = [...new Set(affected.map((event: any) => event.orderId).filter(Boolean))] as string[];
     if (ids.length) await tx.delete(ledgerEntries).where(inArray(ledgerEntries.chainEventId, ids));
     await tx.update(chainEvents).set({ canonical: false }).where(and(eq(chainEvents.chainId, chainId), eq(chainEvents.profile, profile), sql`${chainEvents.blockNumber} >= ${fromBlock}`));
+    await tx.delete(chainCheckpoints).where(and(eq(chainCheckpoints.chainId, chainId), eq(chainCheckpoints.profile, profile), sql`${chainCheckpoints.blockNumber} >= ${fromBlock}`));
     for (const orderId of orderIds) {
       const canonical = await tx.select({ eventName: chainEvents.eventName, payload: chainEvents.payload }).from(chainEvents).where(and(eq(chainEvents.chainId, chainId), eq(chainEvents.profile, profile), eq(chainEvents.orderId, orderId), eq(chainEvents.canonical, true))).orderBy(chainEvents.blockNumber, chainEvents.logIndex);
       const replay = replayCanonicalOrderState(canonical as any);
@@ -457,8 +504,16 @@ export class ChainRepository {
         const disputeCases = await tx.select().from(cases).where(eq(cases.orderId, current.id));
         if (disputeCases.length) await tx.update(cases).set({ status: 'RESOLVED' }).where(inArray(cases.id, disputeCases.map((item: any) => item.id)));
       }
-      if (current.chainState === next) return current;
-      const rows = await tx.update(orders).set({ chainState: next, stateVersion: sql`${orders.stateVersion} + 1`, updatedAt: new Date() }).where(and(eq(orders.orderId, orderId), ne(orders.chainState, next))).returning();
+      let deadline: Date | undefined;
+      if (eventName === 'OrderLocked' && payload.deadline !== undefined) {
+        try { const seconds = BigInt(String(payload.deadline)); const millis = seconds * 1000n; if (millis <= BigInt(Number.MAX_SAFE_INTEGER)) deadline = new Date(Number(millis)); } catch { throw new Error('ORDER_LOCK_DEADLINE_INVALID'); }
+      }
+      if (current.chainState === next && !deadline) return current;
+      if (current.chainState === next && deadline) {
+        const synchronized = await tx.update(orders).set({ deadline, updatedAt: new Date() }).where(eq(orders.orderId, orderId)).returning();
+        return synchronized[0] ?? current;
+      }
+      const rows = await tx.update(orders).set({ chainState: next, ...(deadline ? { deadline } : {}), stateVersion: sql`${orders.stateVersion} + 1`, updatedAt: new Date() }).where(and(eq(orders.orderId, orderId), ne(orders.chainState, next))).returning();
       const updated = rows[0];
       if (!updated) return null;
       if (eventName === 'OrderCancelled' || eventName === 'OrderExpired' || (eventName === 'DisputeResolved' && payload.releasedToBuyer !== true)) {
